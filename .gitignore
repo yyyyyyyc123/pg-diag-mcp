@@ -1,0 +1,23 @@
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Environment & secrets
+.env
+
+# Benchmark artifacts & snapshots
+snapshots/
+logs/
+results/*.jsonl
+!results/.gitkeep
+
+# OS
+.DS_Store

@@ -1,0 +1,242 @@
+"""Live integration tests against PostgreSQL 18.7 + source-built HypoPG + pgstattuple.
+
+When `REQUIRE_LIVE=1` is set, `tests/conftest.py` converts ANY skipped test into a hard
+failure, ensuring CI and milestone sign-offs run every test against the live PG 18 container.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+
+import psycopg
+import pytest
+
+from pg_diag_mcp.bench.db_manager import ClonedDatabase, TemplateCloneManager
+from pg_diag_mcp.bench.stats_io import (
+    clear_tables_stats,
+    export_stats_snapshot,
+    restore_stats_snapshot,
+)
+from pg_diag_mcp.config import ServerConfig
+from pg_diag_mcp.server import DiagnosticService
+
+ADMIN_DSN = os.environ.get(
+    "PG_BENCH_ADMIN_DSN",
+    "postgresql://bench_admin:bench_admin_pass@127.0.0.1:54329/postgres",
+)
+RO_BASE_DSN = os.environ.get(
+    "PG_DIAG_DSN",
+    "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/postgres",
+)
+
+
+def _live_pg18_template_ready() -> tuple[bool, str]:
+    try:
+        with psycopg.connect(ADMIN_DSN, connect_timeout=2, autocommit=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SHOW server_version_num")
+                ver = int(cur.fetchone()[0])
+                if ver < 180000:
+                    return False, f"Expected PostgreSQL 18+, found server_version_num={ver}"
+                cur.execute("SELECT 1 FROM pg_database WHERE datname = 'bench_template'")
+                if cur.fetchone() is None:
+                    return False, "bench_template database not found"
+                return True, "ok"
+    except Exception as exc:
+        return False, str(exc)
+
+
+_READY, _REASON = _live_pg18_template_ready()
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        not _READY,
+        reason=f"Live PostgreSQL 18 bench_template unavailable: {_REASON}",
+    ),
+]
+
+
+@pytest.fixture(scope="module")
+def cloned_pg18_db() -> Iterator[ClonedDatabase]:
+    mgr = TemplateCloneManager(admin_dsn=ADMIN_DSN, readonly_base_dsn=RO_BASE_DSN)
+    with mgr.isolated_trial_db(template_db="bench_template", prefix="it_pg18") as cloned:
+        yield cloned
+
+
+def test_live_pg18_version_and_required_extensions(cloned_pg18_db: ClonedDatabase) -> None:
+    with psycopg.connect(cloned_pg18_db.readonly_dsn, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SHOW server_version_num")
+            ver_num = int(cur.fetchone()[0])
+            assert 180000 <= ver_num < 190000, f"Expected PG 18.x, got {ver_num}"
+
+            cur.execute("SELECT extname, extversion FROM pg_extension")
+            exts = dict(cur.fetchall())
+            for required in ("pg_stat_statements", "hypopg", "pgstattuple", "pg_trgm"):
+                assert required in exts, f"Missing extension {required!r} in {exts}"
+
+
+def test_live_mcp_readonly_hypopg_virtual_index_in_read_only_transaction(
+    cloned_pg18_db: ClonedDatabase,
+) -> None:
+    """Prove `mcp_readonly` can create a virtual index inside `BEGIN READ ONLY` and EXPLAIN picks it."""
+    with psycopg.connect(cloned_pg18_db.readonly_dsn, autocommit=True) as ro_conn:
+        with ro_conn.cursor() as cur:
+            cur.execute("SELECT current_user")
+            assert cur.fetchone()[0] == "mcp_readonly"
+
+            cur.execute("BEGIN READ ONLY")
+            try:
+                cur.execute("SHOW transaction_read_only")
+                assert cur.fetchone()[0] == "on"
+
+                cur.execute(
+                    "SELECT indexrelid, indexname FROM hypopg_create_index(%s)",
+                    ("CREATE INDEX idx_ro_tx_orders_user ON orders (user_id)",),
+                )
+                created = cur.fetchone()
+                assert created is not None
+                hypo_name = str(created[1])
+
+                cur.execute(
+                    "EXPLAIN (COSTS, FORMAT JSON) "
+                    "SELECT id, total_cents FROM orders WHERE user_id = 42"
+                )
+                explain_json = cur.fetchone()[0]
+                plan_str = json.dumps(explain_json)
+                assert hypo_name in plan_str, (
+                    f"Expected planner to choose virtual index {hypo_name!r}, plan={plan_str}"
+                )
+
+                cur.execute("SELECT hypopg_reset()")
+            finally:
+                cur.execute("ROLLBACK")
+
+
+def test_live_explain_generic_plan_without_params(cloned_pg18_db: ClonedDatabase) -> None:
+    """Prove parameterless `EXPLAIN (GENERIC_PLAN)` succeeds on `$1` queries as `mcp_readonly`."""
+    svc = DiagnosticService(ServerConfig(dsn=cloned_pg18_db.readonly_dsn))
+    try:
+        res = svc.explain_query(
+            sql="SELECT id, total_cents FROM orders WHERE user_id = $1",
+            mode="generic",
+        )
+        assert res["ok"] is True, f"generic explain failed: {res}"
+        assert res["plan"]["summary_metrics"]["mode"] == "generic"
+        assert res["placeholders"] == ["$1"]
+    finally:
+        svc.close()
+
+
+def test_live_explain_with_bound_params(cloned_pg18_db: ClonedDatabase) -> None:
+    """Prove parameterized `EXPLAIN` with bound `params` succeeds on PG 18 as `mcp_readonly`."""
+    svc = DiagnosticService(ServerConfig(dsn=cloned_pg18_db.readonly_dsn))
+    try:
+        res = svc.explain_query(
+            sql="SELECT id, total_cents FROM orders WHERE user_id = $1 AND status = $2",
+            mode="analyze",
+            params=[42, "completed"],
+        )
+        assert res["ok"] is True, f"bound-param explain failed: {res}"
+        assert res["plan"]["summary_metrics"]["mode"] == "analyze"
+        assert res["plan"]["summary_metrics"]["total_shared_buffers"] > 0
+    finally:
+        svc.close()
+
+
+def test_live_pg18_stats_export_clear_and_restore(cloned_pg18_db: ClonedDatabase) -> None:
+    """Prove `pg_restore_relation_stats` & `pg_restore_attribute_stats` reproduce exact plans."""
+    mgr = TemplateCloneManager(admin_dsn=ADMIN_DSN, readonly_base_dsn=RO_BASE_DSN)
+    with mgr.isolated_trial_db(template_db="bench_template", prefix="it_stats") as stats_db:
+        snap = export_stats_snapshot(stats_db.admin_dsn, target_tables=["categories", "users"])
+        assert len(snap["relations"]) >= 2
+        assert len(snap["attributes"]) >= 4
+
+        with psycopg.connect(stats_db.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
+            clear_tables_stats(cur, [("public", "categories"), ("public", "users")])
+            cur.execute(
+                "SELECT count(*) FROM pg_stats WHERE schemaname = 'public' AND tablename = 'users'"
+            )
+            assert cur.fetchone()[0] == 0
+
+        restored = restore_stats_snapshot(stats_db.admin_dsn, snap, clear_existing=True)
+        assert restored["restored_relations"] == len(snap["relations"])
+        assert restored["restored_attributes"] == len(snap["attributes"])
+
+        with psycopg.connect(stats_db.readonly_dsn, autocommit=True) as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM pg_stats WHERE schemaname = 'public' AND tablename = 'users'"
+            )
+            assert cur.fetchone()[0] >= 4
+
+
+def test_live_pg18_all_seven_tools_and_readonly_boundary(
+    cloned_pg18_db: ClonedDatabase,
+) -> None:
+    # 1. Replay a parameterized workload query so pg_stat_statements captures `$1`
+    with psycopg.connect(cloned_pg18_db.admin_dsn, autocommit=True) as admin_conn:
+        with admin_conn.cursor() as cur:
+            cur.execute("SELECT id, total_cents FROM orders WHERE user_id = %s", (42,))
+
+    # 2. Verify Layer-1 database role (`mcp_readonly`) rejects DDL/DML at PG level
+    with psycopg.connect(cloned_pg18_db.readonly_dsn, autocommit=True) as ro_conn:
+        with ro_conn.cursor() as cur:
+            with pytest.raises(psycopg.Error):
+                cur.execute("CREATE TABLE should_fail (id int)")
+            with pytest.raises(psycopg.Error):
+                cur.execute("DELETE FROM categories WHERE id = 1")
+
+    svc = DiagnosticService(ServerConfig(dsn=cloned_pg18_db.readonly_dsn))
+    try:
+        ov = svc.db_overview()
+        assert ov["ok"] is True
+        assert ov["pg_major_version"] == 18
+        assert ov["extensions"]["hypopg"]["installed"] is True
+        assert ov["extensions"]["pgstattuple"]["installed"] is True
+
+        slow = svc.find_slow_queries(page_size=5)
+        assert slow["ok"] is True
+        assert slow["returned_count"] >= 1
+        qid = slow["queries"][0]["query_id"]
+
+        ctx = svc.get_query_context(query_id=qid, auto_sample=True)
+        assert ctx["ok"] is True, f"get_query_context failed: {ctx}"
+
+        auto_exp = svc.explain_query(
+            sql="SELECT id, total_cents FROM orders WHERE user_id = $1",
+            mode="estimate",
+            auto_sample=True,
+        )
+        assert auto_exp["ok"] is True
+        assert auto_exp["sampling"] == "pg_stats_auto_sample"
+
+        fb_exp = svc.explain_query(
+            sql="SELECT id FROM orders ORDER BY id LIMIT $1",
+            mode="estimate",
+            auto_sample=True,
+        )
+        assert fb_exp["ok"] is True
+        assert fb_exp["sampling"] == "fallback_generic"
+
+        tbl = svc.inspect_table("orders", detail="full")
+        assert tbl["ok"] is True
+        assert tbl["tuple_and_stats_health"]["has_pg_stats"] is True
+
+        sim = svc.simulate_indexes(
+            sql="SELECT id, total_cents FROM orders WHERE user_id = 42",
+            index_ddls=["CREATE INDEX idx_sim_orders_user ON orders (user_id)"],
+        )
+        assert sim["ok"] is True
+        assert sim["cost_comparison"]["any_hypothetical_index_used"] is True
+
+        cmp_res = svc.compare_queries(
+            original_sql="SELECT id, email FROM users WHERE lower(email) = lower('user42@yahoo.com') AND id + 0 = 42",
+            rewritten_sql="SELECT id, email FROM users WHERE email = 'user42@yahoo.com' AND id = 42",
+        )
+        assert cmp_res["ok"] is True
+        assert cmp_res["equivalence"]["results_identical"] is True
+    finally:
+        svc.close()

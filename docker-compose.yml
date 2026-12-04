@@ -1,0 +1,25 @@
+services:
+  postgres:
+    build:
+      context: ./docker/postgres
+      dockerfile: Dockerfile
+    image: ${PG_SNAPSHOT_IMAGE:-pg-diag-mcp-postgres:18.7}
+    container_name: pg-diag-mcp-db
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    environment:
+      POSTGRES_USER: bench_admin
+      POSTGRES_PASSWORD: bench_admin_pass
+      POSTGRES_DB: postgres
+    ports:
+      - "${PG_PORT:-54329}:5432"
+    shm_size: "1gb"
+    volumes:
+      - pg_diag_pg18_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bench_admin -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pg_diag_pg18_data:

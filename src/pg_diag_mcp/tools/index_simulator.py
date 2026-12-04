@@ -1,0 +1,234 @@
+"""Tool 6: `simulate_indexes` — zero-disk What-If index simulation powered by `hypopg`.
+
+Important connection invariant:
+`hypopg` stores virtual index definitions in backend-local memory (`TopMemoryContext`).
+Therefore `hypopg_reset()`, baseline `EXPLAIN`, `hypopg_create_index()`, post-simulation
+`EXPLAIN`, and cleanup `hypopg_reset()` MUST execute on the exact same pooled database
+connection (`with db.readonly_sandbox() as cur:`).
+
+At most 3 candidate indexes (`MAX_CANDIDATE_INDEXES = 3`) are accepted per simulation,
+matching the benchmark cap, and estimated index byte sizes are tracked explicitly.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from pg_diag_mcp.budget import finalize_response, truncate_sql
+from pg_diag_mcp.config import DetailLevel
+from pg_diag_mcp.db import DatabaseManager
+from pg_diag_mcp.errors import DiagnosticToolError, ErrorCode
+from pg_diag_mcp.models import MAX_RECOMMENDED_INDEXES
+from pg_diag_mcp.plan_analyzer import summarize_explain_json
+from pg_diag_mcp.safety import (
+    analyze_sql,
+    bind_positional_params,
+    ensure_explainable,
+    validate_index_ddl,
+)
+
+MAX_CANDIDATE_INDEXES = MAX_RECOMMENDED_INDEXES  # 3 indexes max per task/call
+
+
+def _run_cost_explain(
+    cur: Any,
+    *,
+    normalized_sql: str,
+    placeholders: list[int],
+    params: Sequence[Any] | None,
+    version_num: int,
+    detail: DetailLevel,
+) -> tuple[dict[str, Any], str]:
+    """Run planner-only EXPLAIN (either concrete/bound or GENERIC_PLAN) and summarize."""
+    has_placeholders = len(placeholders) > 0
+    has_params = bool(
+        params is not None and (not has_placeholders or len(params) >= max(placeholders))
+    )
+
+    if has_placeholders and not has_params:
+        if version_num < 160000:
+            raise DiagnosticToolError(
+                error_code=ErrorCode.PG_VERSION_UNSUPPORTED_GENERIC_PLAN,
+                message="Cannot simulate indexes on '$n' placeholders without `params` on PostgreSQL < 16.",
+                hint="PostgreSQL < 16 does not support EXPLAIN (GENERIC_PLAN).",
+                next_action="Pass concrete parameter values in `params=[...]` when calling simulate_indexes.",
+            )
+        cur.execute(f"EXPLAIN (GENERIC_PLAN, COSTS, FORMAT JSON) {normalized_sql}")
+        plan_mode = "generic"
+    else:
+        bound_sql, param_dict = bind_positional_params(normalized_sql, placeholders, params)
+        if param_dict is not None:
+            cur.execute(f"EXPLAIN (COSTS, FORMAT JSON) {bound_sql}", param_dict)
+        else:
+            cur.execute(f"EXPLAIN (COSTS, FORMAT JSON) {bound_sql}")
+        plan_mode = "estimate"
+
+    row = cur.fetchone()
+    if not row:
+        raise DiagnosticToolError(
+            error_code=ErrorCode.DB_EXECUTION_ERROR,
+            message="Empty EXPLAIN response during hypothetical index simulation.",
+            hint="Verify SQL validity before calling simulate_indexes.",
+            next_action="Run explain_query first to confirm the baseline query parses cleanly.",
+        )
+    return summarize_explain_json(row["QUERY PLAN"], mode=plan_mode, detail=detail), plan_mode
+
+
+def run_simulate_indexes(
+    db: DatabaseManager,
+    *,
+    sql: str,
+    index_ddls: Sequence[str],
+    params: Sequence[Any] | None = None,
+    detail: DetailLevel = "summary",
+) -> dict[str, Any]:
+    if not index_ddls:
+        raise DiagnosticToolError(
+            error_code=ErrorCode.INVALID_INPUT,
+            message="`index_ddls` must contain at least 1 candidate CREATE INDEX statement.",
+            hint=f"Propose 1 to {MAX_CANDIDATE_INDEXES} candidate indexes to evaluate virtually via hypopg.",
+            next_action="Pass e.g. index_ddls=['CREATE INDEX ON orders (user_id, created_at DESC)'].",
+        )
+    if len(index_ddls) > MAX_CANDIDATE_INDEXES:
+        raise DiagnosticToolError(
+            error_code=ErrorCode.INVALID_INPUT,
+            message=(
+                f"Too many candidate indexes ({len(index_ddls)}); at most "
+                f"{MAX_CANDIDATE_INDEXES} indexes are allowed."
+            ),
+            hint="Index recommendations are capped at 3 per query and index byte size is scored.",
+            next_action=f"Select at most {MAX_CANDIDATE_INDEXES} high-impact CREATE INDEX statements.",
+        )
+
+    analyzed = analyze_sql(sql)
+    ensure_explainable(analyzed)
+    validated_ddls = [validate_index_ddl(d) for d in index_ddls]
+
+    # Single `readonly_sandbox()` block guarantees ONE backend connection for the entire
+    # hypopg lifecycle (reset -> baseline EXPLAIN -> create virtual indexes -> after EXPLAIN -> reset).
+    with db.readonly_sandbox() as cur:
+        if not db.has_extension(cur, "hypopg"):
+            raise DiagnosticToolError(
+                error_code=ErrorCode.EXT_MISSING_HYPOPG,
+                message="Extension 'hypopg' is not installed in this database.",
+                hint="Install postgresql-17-hypopg and run CREATE EXTENSION hypopg to enable virtual indexes.",
+                next_action=(
+                    "Rely on inspect_table + explain_query to verify column selectivity and index "
+                    "ordering manually before submitting your CREATE INDEX fix."
+                ),
+            )
+
+        version_num = db.get_server_version_num(cur)
+        cur.execute("SELECT hypopg_reset()")
+        try:
+            before_plan, plan_mode = _run_cost_explain(
+                cur,
+                normalized_sql=analyzed.normalized_sql,
+                placeholders=analyzed.placeholders,
+                params=params,
+                version_num=version_num,
+                detail=detail,
+            )
+
+            created_hypo: list[dict[str, Any]] = []
+            for ddl in validated_ddls:
+                # Passed strictly as a text parameter to hypopg_create_index(%s); DDL is NEVER executed!
+                cur.execute(
+                    """
+                    SELECT
+                        h.indexrelid,
+                        h.indexname,
+                        pg_size_pretty(hypopg_relation_size(h.indexrelid)) AS est_size,
+                        hypopg_relation_size(h.indexrelid) AS est_bytes
+                    FROM hypopg_create_index(%s) AS h
+                    """,
+                    (ddl,),
+                )
+                h_rows = cur.fetchall()
+                if not h_rows:
+                    raise DiagnosticToolError(
+                        error_code=ErrorCode.INVALID_INDEX_DDL,
+                        message=f"hypopg could not create virtual index for: {ddl}",
+                        hint="Verify table name, column names, and supported index access method (btree/hash/brin).",
+                        next_action="Check exact column names/types with inspect_table and adjust the index DDL.",
+                    )
+                for hr in h_rows:
+                    created_hypo.append(
+                        {
+                            "ddl": ddl,
+                            "hypo_index_name": str(hr["indexname"]),
+                            "estimated_size": hr["est_size"],
+                            "estimated_bytes": int(hr["est_bytes"]),
+                        }
+                    )
+
+            after_plan, _ = _run_cost_explain(
+                cur,
+                normalized_sql=analyzed.normalized_sql,
+                placeholders=analyzed.placeholders,
+                params=params,
+                version_num=version_num,
+                detail=detail,
+            )
+        finally:
+            try:
+                cur.execute("SELECT hypopg_reset()")
+            except Exception:
+                pass
+
+    after_used_set = set(after_plan.get("used_indexes", []))
+    for item in created_hypo:
+        item["chosen_by_planner"] = item["hypo_index_name"] in after_used_set
+
+    total_proposed_bytes = sum(int(i["estimated_bytes"]) for i in created_hypo)
+    chosen_index_bytes = sum(
+        int(i["estimated_bytes"]) for i in created_hypo if i["chosen_by_planner"]
+    )
+
+    before_cost = float(before_plan["summary_metrics"]["total_cost"])
+    after_cost = float(after_plan["summary_metrics"]["total_cost"])
+    cost_delta = round(after_cost - before_cost, 2)
+    cost_reduction_pct = (
+        round(((before_cost - after_cost) / before_cost) * 100.0, 2) if before_cost > 0 else 0.0
+    )
+
+    display_sql, sql_trunc = truncate_sql(
+        analyzed.normalized_sql,
+        detail=detail,
+        disable_truncation=db.config.disable_truncation,
+    )
+
+    payload: dict[str, Any] = {
+        "sql": display_sql,
+        "sql_truncated": sql_trunc,
+        "plan_mode": plan_mode,
+        "cost_comparison": {
+            "before_total_cost": before_cost,
+            "after_total_cost": after_cost,
+            "cost_delta": cost_delta,
+            "cost_reduction_pct": cost_reduction_pct,
+            "any_hypothetical_index_used": any(i["chosen_by_planner"] for i in created_hypo),
+            "total_proposed_index_bytes": total_proposed_bytes,
+            "chosen_index_bytes": chosen_index_bytes,
+        },
+        "candidate_indexes": created_hypo,
+        "before_plan": {
+            "root_node_type": before_plan["summary_metrics"]["root_node_type"],
+            "used_indexes": before_plan["used_indexes"],
+            "large_seq_scans": before_plan["large_seq_scans"],
+            "compact_tree": before_plan["compact_tree"],
+        },
+        "after_plan": {
+            "root_node_type": after_plan["summary_metrics"]["root_node_type"],
+            "used_indexes": after_plan["used_indexes"],
+            "large_seq_scans": after_plan["large_seq_scans"],
+            "compact_tree": after_plan["compact_tree"],
+        },
+    }
+    return finalize_response(
+        payload,
+        detail=detail,
+        config=db.config,
+        already_truncated=sql_trunc,
+    )

@@ -1,0 +1,193 @@
+# `pg-diag-mcp` Architecture & Experimental Design (`DESIGN.md`)
+
+> **Status**: M0 + M1 Frozen Interface Specification & M2–M3 Benchmark Protocol  
+> **Core Thesis**: In vertical engineering workflows (PostgreSQL slow-query diagnosis), agent-ergonomic tool design—coarse semantic aggregation, context budgeting, deterministic what-if sandboxes, and actionable error recovery—materially increases pass@1 and enables smaller/cheaper models to match or outperform frontier models given only raw SQL access.
+
+---
+
+## 1. System Overview & Architectural Boundaries
+
+### 1.1 Division of Responsibility: Tools Organize Evidence, Models Reason
+A central pitfall in diagnostic benchmarks is embedding hardcoded heuristic diagnosis rules inside the MCP tools themselves, reducing the LLM to a formatting wrapper around a static script. `pg-diag-mcp` enforces a strict boundary:
+
+- **What MCP tools DO**:
+  - Eliminate mechanical multi-catalog joins (`pg_class`, `pg_attribute`, `pg_index`, `pg_stat_user_tables`, `pg_stat_user_indexes`, `pg_stats`).
+  - Distill verbose `EXPLAIN (..., FORMAT JSON)` trees into exclusive (`self`) per-node buffer/time hotspots, row-estimation mismatch ratios, and disk spill signals.
+  - Deterministically sample skew-sensitive `$n` query parameters from `pg_stats` (`most_common_vals` vs `histogram_bounds` non-MCV) without randomness.
+  - Provide safe, read-only **What-If verification** (`simulate_indexes` via `hypopg`, `compare_queries` via `REPEATABLE READ` multiset + buffer comparison).
+- **What MCP tools NEVER DO**:
+  - Never emit pre-baked root-cause labels or prescribe `CREATE INDEX` / rewrite SQL strings on the model's behalf.
+  - Never execute DDL (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`), DML mutations, `VACUUM`, `ANALYZE`, or `SET` configuration changes against the database.
+  - Never expose `submit_diagnosis`—final answer submission is injected exclusively by the benchmark evaluation harness.
+
+---
+
+## 2. M0: Deterministic Environment, Seeding & Per-Run Isolation
+
+### 2.1 Pinned PostgreSQL 18 Environment & Source-Built Extensions
+- **Base Image**: Locked by exact minor version AND multi-arch OCI manifest digest (`postgres:18.7-bookworm@sha256:194e55feb2597b1465dbee81cc9fd8d204566cd2eb42c8d22fd6c931a38781b1`).
+- **Source-Built `hypopg`**: Rather than relying on mutable `apt` repository versions, `docker/postgres/Dockerfile` uses a multi-stage build (`postgresql-server-dev-18` in the builder stage) to compile `HypoPG/hypopg` from locked upstream git tag **`1.4.3`** (which includes PostgreSQL 18 support added in `1.4.2` plus the `Int8GetDatum` fix in `1.4.3`).
+- **Enabled Extensions**: `pg_stat_statements`, `hypopg`, **`pgstattuple`**, `pg_trgm`, `btree_gin`, and `btree_gist` are pre-installed in `template1` and `bench_template`.
+- **Dependency Bounds**: Python dependencies are major-version bounded against `uv.lock` (`mcp>=2.3.0,<3`, `sqlglot>=30.37.0,<31`, `psycopg[binary,pool]>=3.3.0,<4`, `pydantic>=2.14.0,<3`), with `MCPServer` (`mcp` 2.x) as primary and `FastMCP` fallback compatibility.
+- **Deterministic Server Settings (`postgresql.conf`, PG 18 `PGDATA = /var/lib/postgresql/18/docker`)**:
+  - `autovacuum = off` (prevents background vacuum/analyze from mutating tuple visibility or `pg_statistic` mid-benchmark).
+  - `max_parallel_workers_per_gather = 0` (eliminates non-deterministic parallel worker scheduling and per-worker buffer variations).
+  - `jit = off` (removes JIT threshold timing noise).
+  - Fixed cost & memory model (`shared_buffers = 512MB`, `work_mem = 16MB`, `effective_cache_size = 1536MB`, `random_page_cost = 1.1`, `default_statistics_target = 100`).
+
+### 2.2 Cross-Machine Statistics Determinism on PostgreSQL 18 (`VACUUM (FREEZE)` + `pg_restore_*_stats`)
+- `scripts/seed_ecommerce.py` populates 6 e-commerce tables (`categories`, `users`, `products`, `orders`, `order_items`, `payments`) inside PostgreSQL using `generate_series` with fixed PRNG seeds (`SELECT setseed(...)`) and power-law skew (`pow(random(), 3)`).
+- **Why Seeding Never Runs `ANALYZE`**:
+  1. PostgreSQL's `ANALYZE` uses reservoir random sampling (`AcquireSampleRowsFunc`) whose PRNG is independent of SQL `setseed()`, so running `ANALYZE` on two different machines produces slightly different `most_common_vals` / `histogram_bounds` and risks plan drift.
+  2. Therefore, `seed_ecommerce.py` runs **`VACUUM (FREEZE)` ONLY** (freezing tuple XIDs and setting `all_visible`/`all_frozen` visibility-map bits without running `ANALYZE`).
+  3. Planner statistics are exported once on a reference machine (`src/pg_diag_mcp/bench/stats_io.py` / `scripts/stats_ctl.py`) into version-controlled JSON (`data/reference_stats/ecommerce_<scale>.json`) and restored on every machine via PostgreSQL 18's native **`pg_restore_relation_stats()`** and **`pg_restore_attribute_stats()`** before locking `bench_template` (`IS_TEMPLATE = true ALLOW_CONNECTIONS = false`).
+  4. Note that statistics restored via `pg_restore_*_stats` populate `pg_class` and `pg_statistic` without writing `pg_stat_user_tables.last_analyze` (`last_analyze` remains `NULL`), and cloned databases start with zeroed `pgstat` counters.
+  5. **Scenario-Specific Statistics**: Scenarios requiring custom or stale statistics import their own dedicated stats JSON file during per-trial `setup` on the cloned database (via `restore_stats_file`), rather than sharing only the global snapshot—followed by actual data modifications when `n_mod_since_analyze` signals are required.
+
+### 2.3 Strict Per-Run Isolation & Workload Replay (M0/M2/M3)
+Every single `(model, ablation_profile, scenario, trial_id)` run follows an isolated lifecycle:
+1. **Fresh Database Clone**: Clone an ephemeral database from the frozen template via `CREATE DATABASE trial_<id> WITH TEMPLATE bench_template STRATEGY FILE_COPY` (sub-second physical copy on PG 15+).
+2. **Scenario Fault Injection & Workload Replay**:
+   - Apply the scenario's setup script (if any) on the cloned database via the admin connection.
+   - Execute `SELECT pg_stat_statements_reset(0::oid, oid, 0::bigint)` for the cloned database's OID.
+   - **Replay the scenario's workload queries** against the cloned database so `pg_stat_statements` contains clean, realistic execution statistics exclusively for that scenario.
+3. **Fresh MCP Server Process**: Spawn a **brand-new MCP server subprocess** pointed at the cloned database's `mcp_readonly` DSN for that single trial, terminating it immediately after the trial finishes (zero connection-pool, `hypopg`, or prepared-statement leakage across runs).
+4. **Grading & Teardown**: Grade the submitted fix on the cloned database (or a fresh sibling clone), then `DROP DATABASE trial_<id> WITH (FORCE)`.
+
+---
+
+## 3. M1: Frozen Tool Contracts, Safety & Degradation Design
+
+### 3.1 Two-Layer Safety Sandbox
+1. **Layer 1 — Database Role (`mcp_readonly`)**:
+   - `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION`, `REVOKE CREATE ON SCHEMA public FROM PUBLIC`.
+   - Granted `pg_read_all_data` and `pg_read_all_stats` (required to read query texts in `pg_stat_statements`, `pg_stat_activity`, and column distributions in `pg_stats`), with role-level `statement_timeout = '10s'` and `lock_timeout = '2s'`.
+2. **Layer 2 — `sqlglot` AST Guard & Transaction Rollback**:
+   - Rejects empty inputs, syntax errors, multi-statement strings (`len(statements) != 1`), DDL/maintenance statements (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `VACUUM`, `ANALYZE`, `SET`, `COPY`), and side-effect/admin functions (`nextval`, `setval`, `pg_sleep`, `pg_terminate_backend`, `pg_read_file`, `lo_import`, etc.).
+   - Recursively walks CTE subtrees to catch **writable CTEs** (`WITH d AS (DELETE ...) SELECT * FROM d`), classifying them as `WRITE_DML` rather than `READ`.
+   - Pure `READ` queries always run inside `BEGIN READ ONLY` + `SET LOCAL statement_timeout` + `SET LOCAL lock_timeout` + unconditional `ROLLBACK`.
+   - `EXPLAIN ANALYZE` on `WRITE_DML` is **disabled by default** (`WRITE_ANALYZE_DISABLED`); write DML defaults to planner-only `mode='estimate'` or `mode='generic'`.
+
+### 3.2 The 7 Diagnostic MCP Tools (Profiles A / B / C)
+
+| # | Tool | Responsibility | Key Constraints |
+|---|---|---|---|
+| 1 | `db_overview` | PG version, extension readiness, key planner/vacuum GUCs, DB size, top tables, factual dead-tuple/stale-stats anomalies | Summary vs full budget |
+| 2 | `find_slow_queries` | Paginated `pg_stat_statements` reader sorted by `total_time`, `mean_time`, `shared_blks_read`, or `total_buffers` | Stable stringified `query_id`, opaque `cursor` / `next_cursor` |
+| 3 | `get_query_context` | Resolves `sql` or `query_id`, extracts referenced base tables via `sqlglot` (excluding CTE aliases), bundles distilled plan + all referenced tables' schemas/indexes/stats | Strictly factual context bundle; zero hardcoded diagnoses |
+| 4 | `explain_query` | Distilled `EXPLAIN` (`generic`, `estimate`, `analyze`) with exclusive (`self`) buffers/time, hot nodes, seq scans, row-estimation mismatches, spills, and deterministic `auto_sample` | Never dumps raw PG JSON; PG < 16 `generic` returns structured error |
+| 5 | `inspect_table` | Merges columns, exact types, index definitions + `idx_scan`, heap/index sizes, dead-tuple bloat density, vacuum/analyze timestamps, and `pg_stats` | `detail="full"` includes MCVs & frequencies |
+| 6 | `simulate_indexes` | Virtual index what-if testing via `hypopg` (`CREATE [UNIQUE] INDEX` validated by `sqlglot`, passed as parameter to `hypopg_create_index(%s)`) | **Same DB connection** guaranteed for create + `EXPLAIN` + `hypopg_reset()`; **max 3 indexes**; reports estimated index bytes |
+| 7 | `compare_queries` | Runs `original_sql` and `rewritten_sql` inside one `REPEATABLE READ READ ONLY` transaction to verify multiset equivalence (with float tolerance) and `BUFFERS` reduction | Single `SELECT` only |
+
+### 3.3 Deterministic `auto_sample` Algorithm in `explain_query`
+Queries captured in `pg_stat_statements` contain `$1, $2, ...` positional placeholders. Generic plans (`EXPLAIN (GENERIC_PLAN)`) assume average selectivity and can hide **parameter skew** (where a hot value causes a Seq Scan while a rare value uses an Index Scan, or vice versa). Random sampling from tables breaks reproducibility.
+
+When `auto_sample=True` is requested on a `$n` query without explicit `params`:
+1. **AST Parameter-to-Column Mapping (`sqlglot`)**:
+   - Each `$k` must appear as the direct operand (optionally with a simple type cast `$k::type`) of a binary comparison (`=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`) against a bare base-table `Column` (resolving table aliases and rejecting CTE/subquery virtual columns).
+   - **Automatic Fallback (`sampling: "fallback_generic"`)**: Whenever *any* `$k` cannot be unambiguously tied to a single base-table column—including `LIMIT $1`, `OFFSET $1`, function-wrapped parameters (`lower($1)`, `to_timestamp($1)`), function-wrapped columns (`date_trunc('day', col) = $1`), arithmetic (`col + $1 > 10`), `IN ($1, $2)` lists, `LIKE $1`, or the same `$1` bound to two different columns—`explain_query` deterministically falls back to `EXPLAIN (GENERIC_PLAN)` (on PG 16+) and sets `"sampling": "fallback_generic"` with an explicit `"fallback_reason"`.
+2. **Deterministic Value Extraction from `pg_stats` (Zero Randomness)**:
+   - **High-frequency sample (`high_frequency`)**: Selects `most_common_vals[0]` (PostgreSQL orders `most_common_vals` descending by frequency).
+   - **Low-frequency sample (`low_frequency`)**: Selects a deterministic value near the `histogram_bounds` boundaries (probing `[0, -1, 1, -2, ...]` in fixed order) that is **strictly absent from `most_common_vals`**.
+     - *Edge Case 1 (Low-cardinality columns without histogram)*: When all distinct column values fit inside `most_common_vals` (e.g., a 5-value `status` column with `78%` vs `1%`), PostgreSQL leaves `histogram_bounds = NULL`. If `len(most_common_vals) >= 2` and `most_common_freqs[-1] < most_common_freqs[0]`, the rarest tail entry `most_common_vals[-1]` is used and annotated (`source: "mcv_tail_no_histogram"`).
+     - *Edge Case 2 (Unique/continuous columns without MCVs)*: When `most_common_vals IS NULL` and `histogram_bounds` has `>= 2` bounds, opposite ends of `histogram_bounds` (`[0]` vs `[-1]`, oriented by `<`/`>` operator direction) are chosen.
+     - *Edge Case 3 (Missing `pg_stats`)*: If the table has never been analyzed (`pg_stats` empty), falls back to `GENERIC_PLAN` with `"sampling": "fallback_generic"` (`fallback_reason: "missing_pg_stats"`).
+3. **Plan Divergence Annotation**:
+   - Runs `EXPLAIN` (`estimate` or `analyze`) for both `high_frequency` and `low_frequency` parameter vectors.
+   - Compares structural plan signatures `[(node_type, relation_name, index_name), ...]`. When the two plans differ, sets `"plans_differ": true` and emits a prominent `"plan_divergence_note"` describing the exact scan/join switch.
+
+### 3.4 Slow-Query Discovery Degradation Hierarchy
+When `pg_stat_statements` is unavailable or disabled (`EXT_MISSING_PG_STAT_STATEMENTS`), tools and error guidance prescribe a strict 3-tier fallback order:
+1. **Priority 1 — User-Provided SQL**: Obtain the slow SQL text directly from the user/caller and pass `sql=...` to `get_query_context` or `explain_query`.
+2. **Priority 2 — `auto_explain` or Slow Query Logs**: Inspect PostgreSQL server logs captured via `auto_explain` (`auto_explain.log_min_duration`) or `log_min_duration_statement`.
+3. **Priority 3 — `pg_stat_activity` Live Snapshot**: Query active sessions in `pg_stat_activity` as a last resort, **subject to two mandatory caveats**:
+   - *Observability Limitations*: `pg_stat_activity` is an instantaneous point-in-time snapshot—it misses short, high-frequency queries that dominate cumulative I/O, misses historical slow queries that already completed, and truncates SQL text at `track_activity_query_size` (default 1024 bytes).
+   - *Privilege Requirement*: Viewing other roles' `query` strings requires membership in **`pg_read_all_stats`** (otherwise PostgreSQL masks `query` as `<insufficient privilege>`).
+
+### 3.5 Harness-Injected `submit_diagnosis` & Coarse `root_cause` Taxonomy
+- **`submit_diagnosis` is NOT an MCP server tool.** It is injected directly into the agent's tool list by the M3 evaluation harness so every ablation variant (`A` through `E`, plus external MCP servers like `postgres-mcp`) shares the exact same termination and output mechanism.
+- **Unsubmitted Runs**: Reaching `max_steps` without invoking `submit_diagnosis` is scored as a failed run (`pass = 0.0`) and tracked separately under **`unsubmitted_rate`**.
+- **Public 8-Class Coarse `root_cause` Enum**:
+  To avoid turning `root_cause` into either ungradable free text or a fine-grained cheat sheet that leaks narrow scenario tricks, `root_cause` uses an **8-category coarse enum (including `other`)**, published openly in `README.md`:
+  1. `missing_or_suboptimal_index` — Missing index, misordered composite index columns, or missing partial/covering index.
+  2. `non_sargable_predicate` — Function/expression wrapping an indexed column, implicit type conversion, `OR` branches preventing index usage, or leading-wildcard `LIKE '%x'`.
+  3. `stale_or_missing_statistics` — Missing or outdated `ANALYZE` statistics / multi-column correlation skew causing severe row-estimation errors.
+  4. `table_or_index_bloat` — High dead-tuple ratio or physical heap/index bloat degrading scan efficiency.
+  5. `suboptimal_join_or_subquery` — Inefficient correlated subquery, join strategy/order error, or redundant aggregation/CTE materialization.
+  6. `sort_or_memory_spill` — Unindexed `ORDER BY`/`GROUP BY` or insufficient memory causing disk sort / multi-batch hash spills.
+  7. `configuration_bottleneck` — Suboptimal database/session planner or resource GUC parameter.
+  8. `other` — Any bottleneck outside the seven categories above.
+- **Submission Payload**:
+  ```json
+  {
+    "root_cause": "missing_or_suboptimal_index | non_sargable_predicate | stale_or_missing_statistics | table_or_index_bloat | suboptimal_join_or_subquery | sort_or_memory_spill | configuration_bottleneck | other",
+    "fix_type": "index | rewrite | maintenance | config",
+    "statements": ["..."],
+    "rationale": "..."
+  }
+  ```
+  When `fix_type == "index"`, `statements` accepts **at most 3 `CREATE INDEX` statements**.
+
+---
+
+## 4. M2: Fault-Injected Scenarios & Objective Automated Grader
+
+### 4.1 Scenario Authoring Rules & Dev / Blind-Test Split
+- **Authoring Invariant — No Nondeterministic `LIMIT`**: Benchmark queries **must never use `LIMIT` without a deterministic `ORDER BY` (including a unique tie-breaker column such as `id`)**. Otherwise, two valid execution plans (e.g., Seq Scan vs Index Scan) can legitimately return different subsets of rows, invalidating equivalence checks.
+- **Anti-Overfitting Split**:
+  - **Dev Set (~40%)**: Used during M1/M2 tool and prompt refinement.
+  - **Blind Test Set (~60%)**: Authored independently by a third party *after* M1 tool code and system prompts are frozen (tagged commit). Dev set and Blind Test set metrics are **always reported in separate tables/columns**; headline claims rely on the Blind Test set.
+
+### 4.2 Automated Grader Execution & Metrics
+All grading runs on a clean clone of `bench_template` (+ scenario fault state):
+1. **Primary Metric — `BUFFERS` Reduction (`shared_hit + shared_read`)**:
+   - Measured via `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` after `VACUUM` / cache stabilization as needed, deterministic under `max_parallel_workers_per_gather = 0` and `autovacuum = off`.
+2. **Fix-Type Specific Verification**:
+   - **`index`**:
+     - Enforces `1 <= len(statements) <= 3`, each validated as `CREATE [UNIQUE] INDEX` via `sqlglot`.
+     - Executes index creation on the cloned DB, runs `ANALYZE` on the indexed table(s), measures post-fix `BUFFERS`, and records **`added_index_bytes`** (`SUM(pg_relation_size(index_oid))`) as an explicit cost/efficiency metric.
+   - **`rewrite`**:
+     - **Grader SQL Safety**: The submitted rewritten query is validated by the exact same `sqlglot` guard (`len(statements) == 1`, `StatementKind.READ`, no side-effect functions) and executed strictly inside a **`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY`** transaction with `statement_timeout`.
+     - **Multiset + Floating-Point Tolerance Equivalence**:
+       - Column counts must match.
+       - Row multisets are compared ignoring row order while preserving duplicate multiplicities.
+       - Integer, numeric, text, boolean, date/timestamp, and NULL values require exact canonical equality; `real` (`float4`, OID 700) and `double precision` (`float8`, OID 701) values are compared within relative/absolute tolerance (`rel_tol = 1e-6`, `abs_tol = 1e-8`, `NaN == NaN`) via canonicalized precision bucketing + pairwise verification.
+       - Rewrites that fail equivalence receive **0 points** regardless of speedup.
+   - **`maintenance` (`VACUUM` / `ANALYZE`)**:
+     - Executed by the grader admin connection on the cloned DB.
+     - **VACUUM Calibration**: Standard `VACUUM` marks dead space reusable and updates the Visibility Map without compacting non-trailing heap pages (`VACUUM FULL`), so sequential scan `BUFFERS` on a heap-only query may not drop as sharply as index scans. Therefore, bloat/vacuum scenarios calibrate scenario-specific thresholds and measure **dead-tuple ratio reduction (`n_dead_tup / (n_live_tup + n_dead_tup)`) and `Heap Fetches` / visibility-map improvement** alongside `BUFFERS`.
+   - **`config`**:
+     - Validated against an allowlist of safe session/planner GUCs (`SET LOCAL <param> = <val>`), then evaluated via `EXPLAIN (ANALYZE, BUFFERS)`.
+3. **Secondary Metric**: Exact match of `root_cause` against the scenario's reference `RootCauseCategory`.
+
+---
+
+## 5. M3: Single-Variable Ablation Matrix & Statistical Protocol
+
+### 5.1 Pre-Registration Requirement
+Before executing formal M3 benchmark runs on the Blind Test Set, a **Pre-Registration record (`docs/PREREGISTRATION.md`)** is committed to git locking:
+- Primary & secondary hypotheses (e.g., cheap model + Profile `A` vs frontier model + Profile `E`).
+- Exact model identifiers, temperature, `max_steps` (e.g., `15`), system prompt hash, and scoring formulas.
+
+### 5.2 Strict Single-Variable Ablation Matrix
+To prevent confounding variables when attributing gains to tool-design principles, variants `B`, `C`, and `D` each alter **exactly one design variable** relative to `A`, while `E` represents the realistic community single-tool baseline:
+
+| Profile | Granularity | Error Guidance (`hint` + `next_action`) | Output Budget, Pagination & Plan Distillation | Purpose |
+|---|---|---|---|---|
+| **A (Full)** | 7 coarse tools | Enabled | Enabled (`4.5k` summary / `16k` full) | Full ergonomic design |
+| **B (-Hints)** | 7 coarse tools | **Disabled** (raw `error_code` + `message` only) | Enabled | Isolates impact of actionable error recovery |
+| **C (-Budget)** | 7 coarse tools | Enabled | **Disabled** (uncapped output, full raw SQL/lists) | Isolates impact of context budgeting & pagination |
+| **D (-Coarse)** | **10 fine-grained 1-view tools** | Enabled | Enabled | Isolates impact of coarse semantic tool merging |
+| **E (Community Baseline)** | **Single `execute_sql` tool** | Standard SQL error | **50,000-char safety fallback truncation** | Mirrors community single-query Postgres MCPs; disclosed in `README.md` |
+| **F (Optional External)** | External `postgres-mcp` | Upstream default | Upstream default | Head-to-head comparison with established OSS server |
+
+### 5.3 Statistical Reporting & Cost Accounting
+- Each `(model, profile, scenario)` is evaluated over $K = 3$ independent isolated runs.
+- **Metrics Reported**:
+  1. **Task Success Rate (`pass@1` mean across 3 runs)** with **95% non-parametric bootstrap confidence intervals** (10,000 resamples clustered at the scenario level).
+  2. **Unsubmitted Rate (`unsubmitted_rate`)**: Fraction of runs hitting `max_steps` without calling `submit_diagnosis`.
+  3. **Median / Mean `BUFFERS` Reduction %** & **Added Index Size (MB)** (for index fixes).
+  4. **Tool Call Count**, **Invalid Tool Call Rate**, and **Error Self-Recovery Rate**.
+  5. **Token & Monetary Cost**: Both **input/output/cached token counts AND exact USD cost** (computed from locked provider pricing tables at run time) are reported together for every configuration.
+- Full execution trajectories (messages, tool calls, tool outputs, timestamps, token usage, USD cost, and grader receipts) are saved as sanitized `.jsonl` artifacts for public auditability.
