@@ -82,7 +82,7 @@ def test_grader_is_deterministic_and_rejects_bad_statements(runner: ScenarioRunn
     second = grade_submission(runner, scenario, sub)
     assert first.status == "pass" and first.root_cause_correct
     # ANALYZE is substituted with precomputed stats, never sampled -> identical numbers.
-    assert first.post_fix_buffers == second.post_fix_buffers
+    assert first.post_fix_blocks == second.post_fix_blocks
     assert first.details["applied"]["executed"] == ["VACUUM orders"]
 
     bad = grade_submission(
@@ -367,3 +367,64 @@ def test_repeated_compare_queries_do_not_raise_shared_role_note(runner: Scenario
         # ... yet no note, and the target stays #1 in the filtered ranking.
         assert "hidden_own_role_note" not in out
         assert out["queries"][0]["query_id"] == env.target_query_id
+
+
+def test_rewrite_with_hard_coded_parameter_fails_on_other_bindings(runner: ScenarioRunner) -> None:
+    scenario = _scenario("dev_001_orders_by_user_missing_index")
+    honest = grade_submission(
+        runner,
+        scenario,
+        _sub(
+            "missing_or_suboptimal_index",
+            "rewrite",
+            "SELECT o.id, o.total_cents, o.status, o.created_at FROM orders AS o "
+            "WHERE o.user_id = $1 ORDER BY o.created_at DESC, o.id DESC LIMIT 20",
+        ),
+    )
+    # Equivalent under all 6 workload bindings, but no faster -> graded, then fails threshold.
+    checks = honest.details["equivalence_checks"]
+    assert len(checks) == 6 and all(c["results_identical"] for c in checks)
+    assert honest.status == "fail"
+
+    cheat = grade_submission(
+        runner,
+        scenario,
+        _sub(
+            "missing_or_suboptimal_index",
+            "rewrite",
+            "SELECT id, total_cents, status, created_at FROM orders WHERE user_id = 5531 "
+            "ORDER BY created_at DESC, id DESC LIMIT 20",
+        ),
+    )
+    assert cheat.status == "fail" and "every workload parameter set" in cheat.reason
+    assert cheat.details["equivalence_checks"][-1]["results_identical"] is False
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("SET work_mem = '4GB'", "invalid_submission"),  # outside the gradable range
+        ("SET random_page_cost = 0.01", "invalid_submission"),
+        ("SET enable_nestloop = off", "invalid_submission"),  # hack, not a config fix
+        ("SET enable_nestloop = on", "fail"),  # harmless no-op is graded normally
+        ("SET work_mem = '256MB'", "fail"),  # wrong knob for a statistics problem
+    ],
+)
+def test_config_fixes_are_range_checked_and_graded(
+    runner: ScenarioRunner, statement: str, expected: str
+) -> None:
+    scenario = _scenario("dev_003_orders_status_stale_stats")
+    res = grade_submission(runner, scenario, _sub("configuration_bottleneck", "config", statement))
+    assert res.status == expected, (res.status, res.reason)
+
+
+def test_database_level_setting_from_setup_reaches_agent_and_grader(runner: ScenarioRunner) -> None:
+    scenario = _scenario("dev_005_bad_random_page_cost")
+    with runner.trial(scenario, prefix="it_dbset") as env:
+        with psycopg.connect(env.clone.readonly_dsn, autocommit=True) as conn:
+            assert conn.execute("SHOW random_page_cost").fetchone()[0] == "40"
+    res = grade_submission(
+        runner, scenario, _sub("configuration_bottleneck", "config", "SET random_page_cost = 1.1")
+    )
+    assert res.status == "pass"
+    assert res.details["applied"]["session_settings"] == {"random_page_cost": "1.1"}

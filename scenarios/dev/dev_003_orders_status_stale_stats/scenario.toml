@@ -47,11 +47,23 @@ repeat = 150
 
 [grading]
 target_params = ["on_hold"]
-min_buffer_reduction_pct = 80
+min_block_reduction_pct = 80
 
 [grading.reference_fix]
 fix_type = "maintenance"
 statements = ["ANALYZE orders"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE orders (status)"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM (ANALYZE) orders"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE"]
 
 [[grading.negative_fixes]]
 fix_type = "index"

@@ -52,6 +52,16 @@ DEFAULT_APP_DSN = "postgresql://bench_app:bench_app_pass@127.0.0.1:54329/postgre
 
 _PLACEHOLDER_RE = re.compile(r"\$(\d+)")
 _VALID_SPLITS = {"dev", "blind"}
+_TOP_KEYS = {"id", "split", "title", "root_cause", "user_prompt", "setup", "workload", "grading"}
+_SETUP_KEYS = {"index_sql", "stats_file", "data_sql"}
+_GRADING_KEYS = {
+    "target_params",
+    "min_block_reduction_pct",
+    "post_analyze_stats",
+    "reference_fix",
+    "alternate_fixes",
+    "negative_fixes",
+}
 
 
 class ScenarioError(RuntimeError):
@@ -97,9 +107,10 @@ class ReferenceFix:
 @dataclass(frozen=True)
 class GradingSpec:
     target_params: list[Any]
-    min_buffer_reduction_pct: float
+    min_block_reduction_pct: float
     reference_fix: ReferenceFix
     negative_fixes: list[ReferenceFix] = field(default_factory=list)
+    alternate_fixes: list[ReferenceFix] = field(default_factory=list)
     post_analyze_stats: Path | None = None  # defaults to <scenario dir>/post_analyze_stats.json
 
 
@@ -184,18 +195,32 @@ def load_scenario(path: str | Path) -> Scenario:
     if sum(1 for w in workload if w.target) != 1:
         raise ScenarioError(f"{sid}: exactly one [[workload]] entry must set target = true")
 
+    unknown_top = set(raw) - _TOP_KEYS
+    if unknown_top:
+        raise ScenarioError(f"{sid}: unknown top-level keys {sorted(unknown_top)}")
+    unknown_setup = set(setup) - _SETUP_KEYS
+    if unknown_setup:
+        raise ScenarioError(f"{sid}: unknown [setup] keys {sorted(unknown_setup)}")
     g = raw.get("grading") or {}
+    unknown_grading = set(g) - _GRADING_KEYS
+    if unknown_grading:
+        # e.g. a misspelled threshold would silently fall back to the default
+        raise ScenarioError(f"{sid}: unknown [grading] keys {sorted(unknown_grading)}")
     target_item = next(w for w in workload if w.target)
     target_params = list(g.get("target_params") or (target_item.params[0] if target_item.params else []))
     to_psycopg_sql(target_item.sql, len(target_params))
     post_rel = g.get("post_analyze_stats")
     grading = GradingSpec(
         target_params=target_params,
-        min_buffer_reduction_pct=float(g.get("min_buffer_reduction_pct", 50.0)),
+        min_block_reduction_pct=float(g.get("min_block_reduction_pct", 50.0)),
         reference_fix=_parse_fix(g.get("reference_fix") or {}, f"{sid}.grading.reference_fix"),
         negative_fixes=[
             _parse_fix(n, f"{sid}.grading.negative_fixes[{i}]")
             for i, n in enumerate(g.get("negative_fixes") or [])
+        ],
+        alternate_fixes=[
+            _parse_fix(n, f"{sid}.grading.alternate_fixes[{i}]")
+            for i, n in enumerate(g.get("alternate_fixes") or [])
         ],
         post_analyze_stats=(base_dir / (post_rel or "post_analyze_stats.json")).resolve(),
     )
@@ -328,10 +353,17 @@ class ScenarioRunner:
         self._verified_stats_files.add(stats_file)
 
     def apply_setup(self, clone: ClonedDatabase, scenario: Scenario) -> None:
-        """index_sql -> stats import -> data_sql (this order is load-bearing, see module doc)."""
+        """index_sql -> stats import -> data_sql (this order is load-bearing, see module doc).
+
+        `{db}` in setup SQL is replaced by the quoted clone name, e.g.
+        `ALTER DATABASE {db} SET work_mem = '1MB'` (database-level settings are not copied by
+        CREATE DATABASE ... TEMPLATE, so they must be applied per clone). They take effect for
+        every later connection: workload replay, the MCP server and grader measurements.
+        """
+        db_ident = '"' + clone.db_name.replace('"', '""') + '"'
         with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
             for stmt in scenario.index_sql:
-                cur.execute(stmt)
+                cur.execute(stmt.replace("{db}", db_ident))
         restore_stats_file(
             clone.admin_dsn,
             scenario.stats_file,
@@ -340,7 +372,7 @@ class ScenarioRunner:
         )
         with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
             for stmt in scenario.data_sql:
-                cur.execute(stmt)
+                cur.execute(stmt.replace("{db}", db_ident))
             # Push this backend's pgstat counters (n_dead_tup, n_mod_since_analyze, ...) now.
             cur.execute("SELECT pg_stat_force_next_flush()")
 

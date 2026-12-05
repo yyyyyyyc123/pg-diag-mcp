@@ -1,0 +1,54 @@
+id = "dev_005_bad_random_page_cost"
+split = "dev"
+title = "Database-level random_page_cost = 40 turns an index range scan into a full scan"
+root_cause = "configuration_bottleneck"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: someone "tuned" random_page_cost for this database. Any value <= 20 restores the
+# index range scan on order_items; 40 makes the planner scan all 10k pages instead.
+index_sql = ["ALTER DATABASE {db} SET random_page_cost = 40"]
+data_sql = []
+
+[[workload]]
+name = "product_sales_for_order_batch"
+target = true
+sql = "SELECT p.title, sum(oi.quantity) AS units FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id BETWEEN $1 AND $2 GROUP BY p.title"
+params = [[350000, 351000], [120000, 121000], [600000, 601000]]
+repeat = 60
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = [350000, 351000]
+min_block_reduction_pct = 70
+
+[grading.reference_fix]
+fix_type = "config"
+statements = ["SET random_page_cost = 1.1"]
+
+[[grading.alternate_fixes]]
+fix_type = "config"
+statements = ["SET random_page_cost = 4"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE order_items"]

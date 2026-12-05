@@ -42,11 +42,19 @@ params = [[17], [4242], [350000], [699999]]
 repeat = 300
 
 [grading]
-min_buffer_reduction_pct = 70
+min_block_reduction_pct = 70
 
 [grading.reference_fix]
 fix_type = "maintenance"
 statements = ["VACUUM FULL products"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["CLUSTER products USING products_pkey"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM FULL ANALYZE products"]
 
 [[grading.negative_fixes]]
 fix_type = "maintenance"

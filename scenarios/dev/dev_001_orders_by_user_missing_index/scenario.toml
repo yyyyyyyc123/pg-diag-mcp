@@ -40,11 +40,19 @@ repeat = 150
 
 [grading]
 target_params = [5531]
-min_buffer_reduction_pct = 90
+min_block_reduction_pct = 90
 
 [grading.reference_fix]
 fix_type = "index"
 statements = ["CREATE INDEX ON orders (user_id, created_at DESC, id DESC)"]
+
+[[grading.alternate_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (user_id)"]
+
+[[grading.alternate_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX orders_user_created_idx ON orders (user_id, created_at)"]
 
 [[grading.negative_fixes]]
 fix_type = "index"

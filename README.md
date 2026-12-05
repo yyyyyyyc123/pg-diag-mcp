@@ -59,7 +59,7 @@ uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.
 .venv/bin/python scripts/scenario_ctl.py trial dev_001_orders_by_user_missing_index --hold
 ```
 
-Scenarios live in `scenarios/<dev|blind>/<id>/scenario.toml`; the format, setup order (indexes → stats import → data changes) and grader rules are specified in `docs/DESIGN.md` §2.3 and §4. Known limitations: `CREATE STATISTICS` scenarios are excluded (extended stats cannot be imported on PG18), and `config` fixes are reported as `ungradable` for now.
+Scenarios live in `scenarios/<dev|blind>/<id>/scenario.toml`; the format, setup order (indexes → stats import → data changes) and grader rules are specified in `docs/DESIGN.md` §2.3 and §4. Grading counts shared **and temp** blocks, so `work_mem` spills are measurable; `config` fixes are accepted as `SET` statements for an allow-listed set of planner/memory settings (`enable_*` only when switched back on). Known limitation: `CREATE STATISTICS` scenarios are excluded (extended stats cannot be imported on PG18).
 
 ## Milestone Status
 

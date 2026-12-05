@@ -73,15 +73,17 @@ def cmd_validate(args: argparse.Namespace) -> int:
             continue
         elapsed = time.monotonic() - t0
         ref = report["reference"]
+        alt = ", ".join(f"{a['status']}({a['block_reduction_pct']}%)" for a in report["alternates"])
         neg = ", ".join(
-            f"{n['status']}({n['buffer_reduction_pct']}%)" for n in report["negatives"]
+            f"{n['status']}({n['block_reduction_pct']}%)" for n in report["negatives"]
         )
         tag = "OK  " if report["ok"] else "FAIL"
         failures += 0 if report["ok"] else 1
         print(
             f"[{tag}] {s.id}: reference {ref['status']} "
-            f"{ref['baseline_buffers']} -> {ref['post_fix_buffers']} buffers "
-            f"({ref['buffer_reduction_pct']}%); negatives: {neg or '-'}; {elapsed:.1f}s"
+            f"{ref['baseline_blocks']} -> {ref['post_fix_blocks']} blocks "
+            f"({ref['block_reduction_pct']}%); alternates: {alt or '-'}; "
+            f"negatives: {neg or '-'}; {elapsed:.1f}s"
         )
         if args.verbose:
             print(json.dumps(report, indent=2, default=str))

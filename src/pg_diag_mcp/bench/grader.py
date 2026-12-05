@@ -2,27 +2,29 @@
 
 Each grading run uses a fresh clone in the scenario's fault state (no workload replay):
 
-1. Measure the target query's shared buffers (`shared hit + read` of the root plan node,
-   `EXPLAIN (ANALYZE, BUFFERS)`, second of two runs so hint-bit writes are excluded).
-2. Apply the submitted fix with the admin role:
+1. Measure the target query's blocks = `shared hit + read + temp read + written` of the root
+   plan node (`EXPLAIN (ANALYZE, BUFFERS)` in a READ ONLY transaction, second of two runs so
+   hint-bit writes are excluded). Temp blocks make sort / hash spills measurable.
+2. Apply the submitted fix:
    - `index`: 1-3 validated `CREATE [UNIQUE] INDEX` statements; afterwards the scenario's
      statistics are re-imported (CREATE INDEX overwrote `reltuples`, and a real ANALYZE
      would silently repair stale statistics). Records `added_index_bytes`.
-   - `maintenance`: `VACUUM [FULL]`, `REINDEX {INDEX|TABLE}` and `CLUSTER` run for real
-     (deterministic physical work). `ANALYZE` -- alone or as a VACUUM option -- is never
-     executed; the scenario's precomputed post-ANALYZE statistics are imported for the named
-     tables / columns (all tables when none are named). A missing post-ANALYZE file makes the
-     result `ungradable`, never a crash.
-   - `rewrite`: exactly one SELECT, judged by `compare_queries` (multiset equivalence +
-     buffers) inside a REPEATABLE READ READ ONLY transaction as the read-only role.
-   - `config`: not gradable yet (reported as `ungradable`).
-3. Re-measure; pass iff the buffer reduction reaches the scenario threshold.
+   - `maintenance`: `VACUUM [FULL]`, `REINDEX {INDEX|TABLE}` and `CLUSTER` on user relations
+     run for real (deterministic physical work). `ANALYZE` -- alone or as a VACUUM option --
+     is never executed; the scenario's precomputed post-ANALYZE statistics are imported for
+     the named tables / columns. A missing post-ANALYZE file makes the result `ungradable`.
+   - `rewrite`: exactly one SELECT; multiset-equivalent to the original under EVERY workload
+     parameter set (read-only role, REPEATABLE READ READ ONLY), then measured like the rest.
+   - `config`: allow-listed `SET [SESSION]` statements applied to the measurement session,
+     read back from pg_settings and range-checked; `enable_*` only when switched on.
+3. Re-measure; pass iff the block reduction reaches `min_block_reduction_pct`.
 `root_cause` correctness is reported separately as the secondary metric.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -35,7 +37,6 @@ from pg_diag_mcp.bench.scenarios import (
     Scenario,
     ScenarioError,
     ScenarioRunner,
-    to_psycopg_sql,
 )
 from pg_diag_mcp.bench.stats_io import (
     load_stats_snapshot,
@@ -46,8 +47,13 @@ from pg_diag_mcp.config import ServerConfig
 from pg_diag_mcp.db import DatabaseManager
 from pg_diag_mcp.errors import DiagnosticToolError
 from pg_diag_mcp.models import MAX_RECOMMENDED_INDEXES, DiagnosisSubmission
-from pg_diag_mcp.safety import validate_index_ddl
-from pg_diag_mcp.tools.query_comparator import run_compare_queries
+from pg_diag_mcp.safety import (
+    analyze_sql,
+    bind_positional_params,
+    ensure_read_only_select,
+    validate_index_ddl,
+)
+from pg_diag_mcp.tools.query_comparator import compute_equivalence_on_cursor
 
 _IDENT = r'(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)'
 _QUALIFIED = rf"{_IDENT}(?:\s*\.\s*{_IDENT})?"
@@ -87,9 +93,10 @@ class GradeResult:
     status: str  # "pass" | "fail" | "invalid_submission" | "ungradable"
     reason: str
     root_cause_correct: bool | None = None
-    baseline_buffers: int | None = None
-    post_fix_buffers: int | None = None
-    buffer_reduction_pct: float | None = None
+    # Blocks = shared hit + shared read + temp read + temp written (root plan node).
+    baseline_blocks: int | None = None
+    post_fix_blocks: int | None = None
+    block_reduction_pct: float | None = None
     added_index_bytes: int = 0
     details: dict[str, Any] = field(default_factory=dict)
 
@@ -300,24 +307,138 @@ def parse_maintenance_statement(stmt: str) -> MaintenanceAction:
     return _parse_cluster(rest, stmt)
 
 
-def measure_target_buffers(clone: ClonedDatabase, scenario: Scenario) -> dict[str, Any]:
-    """Run the target query twice under EXPLAIN (ANALYZE, BUFFERS) and report the second run."""
-    params = [None if p is None else str(p) for p in scenario.grading.target_params]
-    sql_text = to_psycopg_sql(scenario.target.sql, len(params))
+def _text_params(params: Sequence[Any]) -> list[Any]:
+    return [None if p is None else str(p) for p in params]
+
+
+def measure_query(
+    clone: ClonedDatabase,
+    sql_text: str,
+    params: Sequence[Any],
+    *,
+    session_sets: Sequence[str] = (),
+) -> dict[str, Any]:
+    """EXPLAIN (ANALYZE, BUFFERS) a SELECT twice inside a READ ONLY transaction; report run 2.
+
+    The metric is `shared hit + shared read + temp read + temp written` of the root node, so
+    sort / hash spills (temp files) count. Run 1 may set hint bits and is discarded.
+    `session_sets` (validated config fixes) are applied to the session first.
+    """
+    try:
+        analyzed = analyze_sql(sql_text)
+        ensure_read_only_select(analyzed, "grader")
+        bound, bound_params = bind_positional_params(
+            analyzed.normalized_sql, analyzed.placeholders, _text_params(params)
+        )
+    except DiagnosticToolError as exc:
+        raise GradingError(exc.message) from exc
+    settings: dict[str, str] = {}
     with psycopg.connect(clone.admin_dsn, autocommit=True) as conn:
         conn.adapters.register_dumper(str, StrDumperUnknown)
+        conn.prepare_threshold = None
         with conn.cursor() as cur:
+            for stmt in session_sets:
+                cur.execute(stmt)
+            if session_sets:
+                settings = _check_config_ranges(cur, session_sets)
             plan: dict[str, Any] = {}
-            for _ in range(2):
-                cur.execute(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql_text}", params)
-                row = cur.fetchone()
-                plan = row[0][0] if row else {}
+            with conn.transaction():
+                cur.execute("SET TRANSACTION READ ONLY")
+                cur.execute("SET LOCAL statement_timeout = '180s'")
+                for _ in range(2):
+                    cur.execute(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {bound}", bound_params)
+                    row = cur.fetchone()
+                    plan = row[0][0] if row else {}
     root = plan.get("Plan", {})
-    return {
-        "shared_buffers": int(root.get("Shared Hit Blocks", 0)) + int(root.get("Shared Read Blocks", 0)),
+    shared = int(root.get("Shared Hit Blocks", 0)) + int(root.get("Shared Read Blocks", 0))
+    temp = int(root.get("Temp Read Blocks", 0)) + int(root.get("Temp Written Blocks", 0))
+    out: dict[str, Any] = {
+        "total_blocks": shared + temp,
+        "shared_blocks": shared,
+        "temp_blocks": temp,
         "root_node_type": root.get("Node Type"),
         "execution_time_ms": plan.get("Execution Time"),
     }
+    if settings:
+        out["session_settings"] = settings
+    return out
+
+
+def measure_target(
+    clone: ClonedDatabase, scenario: Scenario, *, session_sets: Sequence[str] = ()
+) -> dict[str, Any]:
+    return measure_query(
+        clone, scenario.target.sql, scenario.grading.target_params, session_sets=session_sets
+    )
+
+
+# -- config fixes ---------------------------------------------------------------------
+
+_SET_RE = re.compile(
+    r"^SET\s+(?:SESSION\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?:=|\s+TO\s+)\s*(?P<value>\S.*?)\s*$",
+    re.I | re.DOTALL,
+)
+_SET_VALUE_RE = re.compile(r"^(?:'[0-9A-Za-z_. ]*'|[0-9A-Za-z_.]+)$")
+# name -> (min, max) in canonical units: bytes for memory settings, plain numbers otherwise.
+CONFIG_ALLOWLIST: dict[str, tuple[float, float]] = {
+    "work_mem": (64 * 1024, 1024**3),
+    "hash_mem_multiplier": (1.0, 8.0),
+    "random_page_cost": (0.1, 20.0),
+    "seq_page_cost": (0.1, 20.0),
+    "effective_cache_size": (8 * 1024**2, 8 * 1024**3),
+    "effective_io_concurrency": (0, 1000),
+}
+_UNIT_BYTES = {"B": 1, "kB": 1024, "8kB": 8192, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
+
+
+def parse_config_statement(stmt: str) -> tuple[str, str]:
+    """Accept `SET [SESSION] name {=|TO} value` for allow-listed planner/memory settings.
+
+    `enable_*` planner switches are accepted only when turned back ON: switching a plan
+    type OFF is a hint-style hack (e.g. `enable_nestloop = off` would "fix" stale stats).
+    """
+    cleaned = _strip_semicolon(stmt)
+    if ";" in cleaned:
+        raise GradingError(f"One statement per list entry, got {stmt!r}")
+    m = _SET_RE.match(cleaned)
+    if not m:
+        raise GradingError(f"Config fixes accept only `SET [SESSION] name = value`, got {stmt!r}")
+    name = m.group("name").lower()
+    value = m.group("value").strip()
+    if not _SET_VALUE_RE.match(value):
+        raise GradingError(f"Unsupported value {value!r} in {stmt!r}")
+    if name.startswith("enable_"):
+        if value.strip("'").lower() not in {"on", "true", "1", "yes"}:
+            raise GradingError(f"{name} may only be switched back on, got {stmt!r}")
+    elif name not in CONFIG_ALLOWLIST:
+        raise GradingError(
+            f"Setting {name!r} is not gradable; allowed: {sorted(CONFIG_ALLOWLIST)} or enable_* = on"
+        )
+    return name, value
+
+
+def _check_config_ranges(cur: psycopg.Cursor[Any], statements: Sequence[str]) -> dict[str, str]:
+    """Read back the applied values (server-side unit parsing) and enforce the ranges."""
+    applied: dict[str, str] = {}
+    for stmt in statements:
+        name, _ = parse_config_statement(stmt)
+        cur.execute(
+            "SELECT setting, unit, vartype FROM pg_settings WHERE name = %s", (name,)
+        )
+        row = cur.fetchone()
+        if row is None:
+            raise GradingError(f"Unknown setting {name!r}")
+        setting, unit, vartype = str(row[0]), row[1], str(row[2])
+        applied[name] = setting + (unit or "")
+        if name.startswith("enable_"):
+            if vartype != "bool":
+                raise GradingError(f"{name!r} is not a planner switch")
+            continue
+        value = float(setting) * _UNIT_BYTES.get(unit or "", 1)
+        lo, hi = CONFIG_ALLOWLIST[name]
+        if not lo <= value <= hi:
+            raise GradingError(f"{name} = {applied[name]} is outside the gradable range")
+    return applied
 
 
 def _index_oids(cur: psycopg.Cursor[Any]) -> set[int]:
@@ -446,32 +567,60 @@ def _apply_maintenance_fix(clone: ClonedDatabase, scenario: Scenario, statements
     return {"executed": executed, "post_analyze_stats_tables": analyzed}
 
 
+def rewrite_param_sets(scenario: Scenario) -> list[list[Any]]:
+    """target_params first, then every distinct parameter set the workload replays."""
+    out: list[list[Any]] = [list(scenario.grading.target_params)]
+    for ps in scenario.target.params:
+        if [str(v) for v in ps] not in [[str(v) for v in o] for o in out]:
+            out.append(list(ps))
+    return out
+
+
 def _grade_rewrite(
     clone: ClonedDatabase,
     scenario: Scenario,
     statements: list[str],
-) -> tuple[str, str, dict[str, Any]]:
+) -> tuple[bool, dict[str, Any]]:
+    """Equivalence under EVERY workload parameter set (catches values hard-coded into the
+    rewrite), judged as the read-only role in REPEATABLE READ READ ONLY transactions."""
     if len(statements) != 1:
         raise GradingError("rewrite fixes need exactly one SELECT statement")
-    db = DatabaseManager(ServerConfig(dsn=clone.readonly_dsn, ablation_profile="C"))
     try:
-        res = run_compare_queries(
-            db,
-            original_sql=scenario.target.sql,
-            rewritten_sql=statements[0],
-            params=scenario.grading.target_params,
-            detail="full",
-        )
+        orig = analyze_sql(scenario.target.sql)
+        rew = analyze_sql(statements[0])
+        ensure_read_only_select(rew, "grader")
     except DiagnosticToolError as exc:
         raise GradingError(f"rewrite rejected: {exc.message}") from exc
+    db = DatabaseManager(
+        ServerConfig(dsn=clone.readonly_dsn, ablation_profile="C", statement_timeout_ms=180_000)
+    )
+    checks: list[dict[str, Any]] = []
+    try:
+        for params in rewrite_param_sets(scenario):
+            text_params = _text_params(params)
+            try:
+                orig_bound, orig_p = bind_positional_params(
+                    orig.normalized_sql, orig.placeholders, text_params
+                )
+                rew_bound, rew_p = bind_positional_params(
+                    rew.normalized_sql, rew.placeholders, text_params
+                )
+                with db.readonly_sandbox(repeatable_read=True) as cur:
+                    eq = compute_equivalence_on_cursor(
+                        cur,
+                        orig_bound=orig_bound,
+                        orig_params=orig_p,
+                        rew_bound=rew_bound,
+                        rew_params=rew_p,
+                    )["equivalence"]
+            except DiagnosticToolError as exc:
+                raise GradingError(f"rewrite rejected for params {params}: {exc.message}") from exc
+            checks.append({"params": params, "results_identical": bool(eq.get("results_identical"))})
+            if not eq.get("results_identical"):
+                return False, {"equivalence_checks": checks}
     finally:
         db.close()
-    eq = res.get("equivalence", {})
-    delta = res.get("performance_delta", {})
-    details = {"equivalence": eq, "performance_delta": delta}
-    if not eq.get("results_identical"):
-        return "fail", "rewritten query is not result-equivalent (0 points)", details
-    return "measured", "", details
+    return True, {"equivalence_checks": checks}
 
 
 def grade_submission(
@@ -501,27 +650,25 @@ def grade_submission(
         reason="",
         root_cause_correct=(sub.root_cause == scenario.root_cause),
     )
-    if sub.fix_type == "config":
-        result.status = "ungradable"
-        result.reason = "config fixes are not gradable yet (no GUC allowlist grader in M2)"
-        return result
-
-    threshold = scenario.grading.min_buffer_reduction_pct
+    threshold = scenario.grading.min_block_reduction_pct
     with runner.prepared_clone(scenario, prefix="grade") as clone:
-        baseline = measure_target_buffers(clone, scenario)
-        result.baseline_buffers = baseline["shared_buffers"]
+        baseline = measure_target(clone, scenario)
+        result.baseline_blocks = baseline["total_blocks"]
         result.details["baseline"] = baseline
         try:
             if sub.fix_type == "rewrite":
-                status, reason, details = _grade_rewrite(clone, scenario, sub.statements)
+                equivalent, details = _grade_rewrite(clone, scenario, sub.statements)
                 result.details.update(details)
-                if status == "fail":
-                    result.status, result.reason = status, reason
+                if not equivalent:
+                    result.status = "fail"
+                    result.reason = "rewritten query is not result-equivalent for every workload parameter set (0 points)"
                     return result
-                post = int(details["performance_delta"].get("rewritten_shared_buffers") or 0)
-                orig = int(details["performance_delta"].get("original_shared_buffers") or 0)
-                result.baseline_buffers = orig or result.baseline_buffers
-                result.post_fix_buffers = post
+                after = measure_query(clone, sub.statements[0], scenario.grading.target_params)
+            elif sub.fix_type == "config":
+                for stmt in sub.statements:
+                    parse_config_statement(stmt)
+                after = measure_target(clone, scenario, session_sets=sub.statements)
+                result.details["applied"] = {"session_settings": after.get("session_settings", {})}
             else:
                 if sub.fix_type == "index":
                     applied = _apply_index_fix(clone, scenario, sub.statements)
@@ -529,9 +676,9 @@ def grade_submission(
                 else:
                     applied = _apply_maintenance_fix(clone, scenario, sub.statements)
                 result.details["applied"] = applied
-                after = measure_target_buffers(clone, scenario)
-                result.details["post_fix"] = after
-                result.post_fix_buffers = after["shared_buffers"]
+                after = measure_target(clone, scenario)
+            result.details["post_fix"] = after
+            result.post_fix_blocks = after["total_blocks"]
         except GradingError as exc:
             result.status = "invalid_submission"
             result.reason = str(exc)
@@ -545,15 +692,15 @@ def grade_submission(
             result.reason = f"fix statement failed: {exc}"
             return result
 
-    base = result.baseline_buffers or 0
-    post = result.post_fix_buffers or 0
-    result.buffer_reduction_pct = round((base - post) / base * 100.0, 2) if base > 0 else 0.0
-    if result.buffer_reduction_pct >= threshold:
+    base = result.baseline_blocks or 0
+    post = result.post_fix_blocks or 0
+    result.block_reduction_pct = round((base - post) / base * 100.0, 2) if base > 0 else 0.0
+    if result.block_reduction_pct >= threshold:
         result.status = "pass"
-        result.reason = f"buffers reduced {result.buffer_reduction_pct}% (threshold {threshold}%)"
+        result.reason = f"blocks reduced {result.block_reduction_pct}% (threshold {threshold}%)"
     else:
         result.status = "fail"
-        result.reason = f"buffers reduced {result.buffer_reduction_pct}% < threshold {threshold}%"
+        result.reason = f"blocks reduced {result.block_reduction_pct}% < threshold {threshold}%"
     return result
 
 
@@ -567,7 +714,8 @@ def _fix_to_submission(scenario: Scenario, fix: ReferenceFix) -> DiagnosisSubmis
 
 
 def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, Any]:
-    """Self-check: workload ranks the target #1, reference fix passes, negative fixes fail.
+    """Self-check: workload ranks the target #1, reference AND alternate fixes pass,
+    negative fixes fail (alternates guard against thresholds tuned to one exact fix).
 
     Every scenario must ship `post_analyze_stats.json`: models frequently append ANALYZE to
     any fix (e.g. `VACUUM FULL ANALYZE t`, CREATE INDEX + ANALYZE), on every root cause.
@@ -582,16 +730,25 @@ def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, A
         ranking_top = env.ranking[:3]
         target_qid = env.target_query_id
     reference = grade_submission(runner, scenario, _fix_to_submission(scenario, scenario.grading.reference_fix))
+    alternates = [
+        grade_submission(runner, scenario, _fix_to_submission(scenario, fix))
+        for fix in scenario.grading.alternate_fixes
+    ]
     negatives = [
         grade_submission(runner, scenario, _fix_to_submission(scenario, fix))
         for fix in scenario.grading.negative_fixes
     ]
-    ok = reference.passed and all(n.status == "fail" for n in negatives)
+    ok = (
+        reference.passed
+        and all(a.passed for a in alternates)
+        and all(n.status == "fail" for n in negatives)
+    )
     return {
         "scenario_id": scenario.id,
         "ok": ok,
         "target_query_id": target_qid,
         "ranking_top": ranking_top,
         "reference": reference.to_dict(),
+        "alternates": [a.to_dict() for a in alternates],
         "negatives": [n.to_dict() for n in negatives],
     }

@@ -153,3 +153,62 @@ def test_find_slow_queries_hides_callers_own_statements_by_default() -> None:
     stmts2 = [q for _, q, _ in db2.executed_log if "FROM pg_stat_statements" in q]
     assert len(stmts2) == 1 and "userid <>" not in stmts2[0]
     assert "hidden_own_role_statements" not in out2
+
+
+@pytest.mark.parametrize(
+    ("stmt", "name"),
+    [
+        ("SET work_mem = '256MB'", "work_mem"),
+        ("SET SESSION work_mem TO '64MB';", "work_mem"),
+        ("set random_page_cost = 1.1", "random_page_cost"),
+        ("SET hash_mem_multiplier = 4", "hash_mem_multiplier"),
+        ("SET enable_nestloop = on", "enable_nestloop"),
+        ("SET enable_indexscan TO true", "enable_indexscan"),
+    ],
+)
+def test_parse_config_statement_accepts_allowlisted_settings(stmt: str, name: str) -> None:
+    from pg_diag_mcp.bench.grader import parse_config_statement
+
+    assert parse_config_statement(stmt)[0] == name
+
+
+@pytest.mark.parametrize(
+    "stmt",
+    [
+        "SET enable_nestloop = off",  # hint-style hack, not a configuration fix
+        "SET enable_seqscan TO false",
+        "SET LOCAL work_mem = '256MB'",
+        "RESET work_mem",
+        "ALTER SYSTEM SET work_mem = '256MB'",
+        "SET statement_timeout = 0",
+        "SET session_replication_role = replica",
+        "SET work_mem = '256MB'; SELECT 1",
+        "SET work_mem = '1MB' -- x",
+    ],
+)
+def test_parse_config_statement_rejects_others(stmt: str) -> None:
+    from pg_diag_mcp.bench.grader import parse_config_statement
+
+    with pytest.raises(GradingError):
+        parse_config_statement(stmt)
+
+
+def test_rewrite_param_sets_cover_every_distinct_workload_binding() -> None:
+    from pg_diag_mcp.bench.grader import rewrite_param_sets
+
+    s = next(x for x in discover_scenarios() if x.id == "dev_003_orders_status_stale_stats")
+    assert rewrite_param_sets(s) == [["on_hold"], ["pending"]]
+
+
+def test_unknown_grading_keys_are_rejected(tmp_path: Path) -> None:
+    d = tmp_path / "dev" / "dev_998_y"
+    d.mkdir(parents=True)
+    (d / "scenario.toml").write_text(
+        'id = "dev_998_y"\nsplit = "dev"\nroot_cause = "other"\n'
+        '[[workload]]\nsql = "SELECT 1"\ntarget = true\n'
+        "[grading]\nmin_buffer_reduction_pct = 90\n"
+        '[grading.reference_fix]\nfix_type = "index"\nstatements = ["CREATE INDEX ON t (a)"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ScenarioError, match="unknown \\[grading\\] keys"):
+        load_scenario(d)
