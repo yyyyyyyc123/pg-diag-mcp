@@ -18,13 +18,26 @@ index_sql = [
 # For "newest 20 on-hold orders" the planner therefore fetches ALL on_hold rows through
 # idx_orders_status and sorts them, instead of walking idx_orders_created_at backwards and
 # stopping after 20 rows (the held orders are the newest ones). After ANALYZE it does the latter.
+# The held orders are copies of 3/7 of the existing ones: ids continue after max(id) (no clash
+# at any scale) and their timestamps are squeezed into the days right after the newest
+# existing order (the whole history / 100), so they are the newest rows but never in the
+# future relative to the rest of the data.
 data_sql = [
   """INSERT INTO orders (id, external_order_no, user_id, merchant_id, status, channel, currency,
        total_cents, coupon_code, shipping_region, metadata, created_at, updated_at)
-     SELECT id + 1000000, external_order_no || '-h', user_id, merchant_id, 'on_hold', channel,
-       currency, total_cents, coupon_code, shipping_region, metadata,
-       created_at + interval '400 days', updated_at + interval '400 days'
-     FROM orders WHERE id % 7 < 3""",
+     SELECT o.id + b.max_id, o.external_order_no || '-h', o.user_id, o.merchant_id, 'on_hold',
+       o.channel, o.currency, o.total_cents, o.coupon_code, o.shipping_region, o.metadata,
+       b.max_ts + (o.created_at - b.min_ts) / 100,
+       b.max_ts + (o.created_at - b.min_ts) / 100 + (o.updated_at - o.created_at)
+     FROM orders o,
+       (SELECT max(id) AS max_id, min(created_at) AS min_ts, max(created_at) AS max_ts FROM orders) b
+     WHERE o.id % 7 < 3""",
+]
+# The fault must really be there: ~3/7 of the original rows are held, and the (stale) status
+# statistics exist but do not know the new value.
+assert_sql = [
+  "SELECT count(*) FILTER (WHERE status = 'on_hold') * 7 BETWEEN (count(*) FILTER (WHERE status <> 'on_hold')) * 3 - 7 AND (count(*) FILTER (WHERE status <> 'on_hold')) * 3 + 7 AND count(*) FILTER (WHERE status = 'on_hold') > 100000 FROM orders",
+  "SELECT EXISTS (SELECT 1 FROM pg_stats WHERE schemaname = 'public' AND tablename = 'orders' AND attname = 'status' AND most_common_vals IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM pg_stats WHERE schemaname = 'public' AND tablename = 'orders' AND attname = 'status' AND ('on_hold' = ANY (most_common_vals::text::text[]) OR 'on_hold' = ANY (coalesce(histogram_bounds::text::text[], '{}'))))",
 ]
 
 [[workload]]

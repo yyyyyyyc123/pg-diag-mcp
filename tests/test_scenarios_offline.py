@@ -248,7 +248,7 @@ def test_failing_sqlstate_must_be_a_sqlstate(tmp_path: Path) -> None:
         'id = "dev_997_z"\nsplit = "dev"\nroot_cause = "table_or_index_bloat"\n'
         '[setup]\nfailing_sql = ["SELECT 1/0"]\nfailing_sqlstate = "division by zero"\n'
         '[[workload]]\nsql = "SELECT 1"\ntarget = true\n'
-        '[grading]\n[grading.reference_fix]\nfix_type = "maintenance"\nstatements = ["VACUUM t"]\n',
+        '[grading]\nmin_reduction_pct = 50\n[grading.reference_fix]\nfix_type = "maintenance"\nstatements = ["VACUUM t"]\n',
         encoding="utf-8",
     )
     with pytest.raises(ScenarioError, match="failing_sqlstate"):
@@ -308,3 +308,146 @@ def test_grading_metric_key(tmp_path: Path) -> None:
     )
     with pytest.raises(ScenarioError, match="unknown \\[grading\\] keys"):
         load_scenario(d)
+
+
+def _minimal_toml(setup: str = "", grading: str = "min_reduction_pct = 50\n") -> str:
+    return (
+        'id = "dev_995_r"\nsplit = "dev"\nroot_cause = "table_or_index_bloat"\n'
+        f"[setup]\n{setup}"
+        '[[workload]]\nsql = "SELECT 1"\ntarget = true\n'
+        f"[grading]\n{grading}"
+        '[grading.reference_fix]\nfix_type = "maintenance"\nstatements = ["VACUUM t"]\n'
+    )
+
+
+def _write_scenario(tmp_path: Path, text: str) -> Path:
+    d = tmp_path / "dev" / "dev_995_r"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "scenario.toml").write_text(text, encoding="utf-8")
+    return d
+
+
+def test_min_reduction_pct_is_required_and_range_checked(tmp_path: Path) -> None:
+    assert load_scenario(_write_scenario(tmp_path, _minimal_toml())).grading.min_reduction_pct == 50.0
+    with pytest.raises(ScenarioError, match="min_reduction_pct is required"):
+        load_scenario(_write_scenario(tmp_path, _minimal_toml(grading="")))
+    for bad in ("0", "120", '"80"', "true"):
+        with pytest.raises(ScenarioError, match="min_reduction_pct must be"):
+            load_scenario(_write_scenario(tmp_path, _minimal_toml(grading=f"min_reduction_pct = {bad}\n")))
+
+
+def test_failing_sqlstate_is_required_for_statements_that_must_fail(tmp_path: Path) -> None:
+    with pytest.raises(ScenarioError, match="failing_sqlstate is required"):
+        load_scenario(_write_scenario(tmp_path, _minimal_toml(
+            setup='failing_sql = ["SET statement_timeout = 1", "SELECT 1/0"]\n'
+        )))
+    # SET / RESET entries alone never fail, so no SQLSTATE is needed for them
+    ok = load_scenario(_write_scenario(tmp_path, _minimal_toml(setup='failing_sql = ["SET work_mem = 64"]\n')))
+    assert ok.failing_sqlstate is None
+    ok = load_scenario(_write_scenario(tmp_path, _minimal_toml(
+        setup='failing_sql = ["SELECT 1/0"]\nfailing_sqlstate = "22012"\n'
+    )))
+    assert ok.failing_sqlstate == "22012"
+
+
+def test_early_returns_report_the_scenario_metric(tmp_path: Path) -> None:
+    """An invalid submission on a rows-metric scenario must not be reported as "blocks"."""
+    import dataclasses
+
+    from pg_diag_mcp.bench.grader import grade_submission
+
+    base = load_scenario(_write_scenario(tmp_path, _minimal_toml()))
+    rows_scn = dataclasses.replace(base, grading=dataclasses.replace(base.grading, metric="rows"))
+    # Fails model validation before any database work, so no runner is needed.
+    res = grade_submission(None, rows_scn, {"fix_type": "index", "statements": []})  # type: ignore[arg-type]
+    assert res.status == "invalid_submission" and res.metric == "rows" and res.reduction_pct is None
+
+
+def test_plan_rows_rounding_bound_covers_per_loop_rounding() -> None:
+    """PG 18 prints per-loop 'Rows Removed by ...' rounded to an integer (measured on 18.7: a
+    1000-loop inner scan removing 2,250 rows in total shows 2 per loop -> 2,000). The bound
+    must cover that error; single-loop nodes are exact."""
+    from pg_diag_mcp.bench.grader import _plan_rows, _plan_rows_rounding_bound
+
+    true_removed = 2250
+    plan = {
+        "Node Type": "Nested Loop", "Actual Rows": 1500.0, "Actual Loops": 1,
+        "Rows Removed by Join Filter": 7,  # one loop: exact, no error
+        "Plans": [
+            {"Node Type": "Seq Scan", "Actual Rows": 1000.0, "Actual Loops": 1},
+            {"Node Type": "Seq Scan", "Actual Rows": 1.5, "Actual Loops": 1000,
+             "Rows Removed by Filter": 2},
+        ],
+    }
+    reported = _plan_rows(plan)
+    exact = 1500 + 7 + 1000 + 1500 + true_removed
+    bound = _plan_rows_rounding_bound(plan)
+    assert reported == exact - 250
+    assert bound == 0.5 * 1000 + 0.005 * 1000
+    assert abs(exact - reported) <= bound
+    # an average under 0.5 removed rows per loop vanishes completely
+    tiny = {"Node Type": "Seq Scan", "Actual Rows": 1.0, "Actual Loops": 1000, "Rows Removed by Filter": 0}
+    assert _plan_rows(tiny) == 1000 and _plan_rows_rounding_bound(tiny) == 505.0
+
+
+def test_rows_rounding_warning_only_when_bound_is_large() -> None:
+    from pg_diag_mcp.bench.grader import GradeResult, _rows_rounding_warnings
+
+    res = GradeResult(scenario_id="x", fix_type="index", status="pass", reason="")
+    res.details = {
+        "baseline": {"total_rows": 1_000_000, "rows_rounding_bound": 505.0},  # 0.05%: fine
+        "post_fix": {"total_rows": 4_000, "rows_rounding_bound": 505.0},  # 12.6%: warn
+    }
+    warnings = _rows_rounding_warnings("reference", res)
+    assert len(warnings) == 1 and "post_fix" in warnings[0]
+
+
+def test_dev_003_held_orders_do_not_hardcode_ids_or_go_into_the_future() -> None:
+    s = next(x for x in discover_scenarios() if x.id == "dev_003_orders_status_stale_stats")
+    sql = " ".join(s.data_sql)
+    assert "1000000" not in sql and "max(id)" in sql
+    assert "interval" not in sql  # timestamps are derived from the existing range
+    assert any("most_common_vals" in a for a in s.assert_sql)
+    assert any("on_hold" in a and "count(*)" in a for a in s.assert_sql)
+
+
+def test_self_check_retries_timing_once_and_only_warns_on_absolute_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+    from types import SimpleNamespace
+
+    from pg_diag_mcp.bench import grader as g
+
+    s = next(x for x in discover_scenarios() if x.id == "dev_003_orders_status_stale_stats")
+
+    class FakeRunner:
+        @contextlib.contextmanager
+        def trial(self, scenario, prefix):  # noqa: ANN001
+            yield SimpleNamespace(ranking=[], target_query_id="q")
+
+    def run(timings: list[tuple[float, float]]) -> dict:
+        calls = iter(timings)
+
+        def fake_grade(runner, scenario, sub, *, time_runs=0):  # noqa: ANN001
+            res = g.GradeResult(scenario_id=scenario.id, fix_type=sub.fix_type, status="pass", reason="")
+            if sub.rationale and time_runs:
+                base, post = next(calls)
+                res.details["timing"] = {"baseline": {"median_ms": base}, "post_fix": {"median_ms": post}}
+            if sub.statements in [f.statements for f in scenario.grading.negative_fixes]:
+                res.status = "fail"
+            return res
+
+        monkeypatch.setattr(g, "grade_submission", fake_grade)
+        return g.validate_scenario(FakeRunner(), s)  # type: ignore[arg-type]
+
+    # a noisy first measurement is re-measured once and the second one decides
+    rep = run([(40.0, 35.0), (40.0, 1.0)])
+    assert rep["ok"] and len(rep["reference_time_attempts"]) == 2 and rep["warnings"] == []
+    # failing twice fails the check
+    rep = run([(40.0, 35.0), (40.0, 38.0)])
+    assert not rep["ok"] and not rep["reference_time_ok"]
+    # a clear first measurement is not repeated
+    rep = run([(40.0, 1.0)])
+    assert rep["ok"] and len(rep["reference_time_attempts"]) == 1
+    # a fast machine (baseline under the floor) only warns
+    rep = run([(5.0, 0.2)])
+    assert rep["ok"] and any("baseline" in w for w in rep["warnings"])

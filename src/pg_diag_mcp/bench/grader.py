@@ -22,6 +22,8 @@ Each grading run uses a fresh clone in the scenario's fault state (no workload r
    Metric `blocks` (default) as above; metric `rows` = rows processed by all plan nodes
    (actual rows x loops plus rows removed by filters / rechecks), for CPU-bound faults
    such as a nested loop that re-reads an in-memory inner side (no extra block reads).
+   The rows metric is approximate under many loops: EXPLAIN reports per-loop averages and
+   rounds `Rows Removed by ...` to an integer (see `_plan_rows`).
 `root_cause` correctness is reported separately as the secondary metric.
 """
 
@@ -418,6 +420,7 @@ def measure_query(
         "shared_blocks": shared,
         "temp_blocks": temp,
         "total_rows": total_rows,
+        "rows_rounding_bound": _plan_rows_rounding_bound(root),
         "root_node_type": root.get("Node Type"),
         "execution_time_ms": plan.get("Execution Time"),
     }
@@ -439,7 +442,15 @@ def _plan_rows(node: dict[str, Any]) -> int:
     InitPlans / SubPlans (which appear as children). EXPLAIN reports these per-loop
     averages, hence the multiplication. Deterministic for a given plan and data, like blocks,
     but it also sees work that re-reads memory instead of buffers (rescanned hash tables,
-    materialized inner sides, repeated subplans)."""
+    materialized inner sides, repeated subplans).
+
+    Approximate when loops > 1: PostgreSQL 18 prints `Actual Rows` per loop with two
+    decimals but `Rows Removed by Filter / Join Filter / Index Recheck` per loop rounded to
+    an integer, and the exact totals are not available from EXPLAIN. Measured on PG 18.7: an
+    inner scan run 1000 times that removed 2,250 rows in total reports 2 per loop, i.e.
+    2,000 (-11%); under 0.5 removed rows per loop the whole amount is reported as 0.
+    `_plan_rows_rounding_bound` gives the worst-case error; the author self-check warns
+    when it is large relative to the total."""
     loops = float(node.get("Actual Loops", 1) or 0)
     per_loop = float(node.get("Actual Rows", 0) or 0) + sum(
         float(node.get(k, 0) or 0) for k in _REMOVED_ROW_KEYS
@@ -448,6 +459,20 @@ def _plan_rows(node: dict[str, Any]) -> int:
     for child in node.get("Plans", []) or []:
         total += _plan_rows(child)
     return int(round(total))
+
+
+def _plan_rows_rounding_bound(node: dict[str, Any]) -> float:
+    """Worst-case absolute error of `_plan_rows` caused by EXPLAIN's per-loop rounding:
+    0.5 row per loop for every `Rows Removed by ...` value and 0.005 per loop for
+    `Actual Rows` (two decimals), on nodes executed more than once (one loop is exact)."""
+    loops = float(node.get("Actual Loops", 1) or 0)
+    bound = 0.0
+    if loops > 1:
+        bound += 0.005 * loops
+        bound += sum(0.5 * loops for k in _REMOVED_ROW_KEYS if k in node)
+    for child in node.get("Plans", []) or []:
+        bound += _plan_rows_rounding_bound(child)
+    return round(bound, 2)
 
 
 def measure_target(
@@ -796,17 +821,21 @@ def grade_submission(
             fix_type=str(getattr(submission, "fix_type", None) or (submission or {}).get("fix_type")),
             status="invalid_submission",
             reason=str(exc),
+            metric=scenario.grading.metric,
         )
 
+    threshold = scenario.grading.min_reduction_pct
+    metric = scenario.grading.metric
+    # The scenario's metric is known up front: early returns (invalid / non-equivalent)
+    # must report it too, not the dataclass default.
     result = GradeResult(
         scenario_id=scenario.id,
         fix_type=sub.fix_type,
         status="fail",
         reason="",
         root_cause_correct=(sub.root_cause == scenario.root_cause),
+        metric=metric,
     )
-    threshold = scenario.grading.min_reduction_pct
-    metric = scenario.grading.metric
     with runner.prepared_clone(scenario, prefix="grade") as clone:
         baseline = measure_target(clone, scenario)
         result.baseline_blocks = baseline["total_blocks"]
@@ -872,7 +901,6 @@ def grade_submission(
 
     result.block_reduction_pct = _pct(result.baseline_blocks, result.post_fix_blocks)
     rows_reduction_pct = _pct(result.baseline_rows, result.post_fix_rows)
-    result.metric = metric
     result.reduction_pct = rows_reduction_pct if metric == "rows" else result.block_reduction_pct
     if result.reduction_pct >= threshold:
         result.status = "pass"
@@ -894,8 +922,38 @@ def _fix_to_submission(scenario: Scenario, fix: ReferenceFix) -> DiagnosisSubmis
 
 MIN_REFERENCE_TIME_REDUCTION_PCT = 30.0
 # A target faster than this is not a credible "slow query" (and its timing is mostly noise).
+# Absolute latency depends on the machine, so falling below it is only a warning.
 MIN_BASELINE_TIME_MS = 20.0
 SELF_CHECK_TIME_RUNS = 5
+# Warn when `_plan_rows`' worst-case rounding error exceeds this share of the measured rows.
+ROWS_ROUNDING_WARN_PCT = 5.0
+
+
+def _reference_timing(reference: GradeResult) -> tuple[float | None, float | None, float | None]:
+    timing = reference.details.get("timing") or {}
+    base_ms = (timing.get("baseline") or {}).get("median_ms")
+    post_ms = (timing.get("post_fix") or {}).get("median_ms")
+    pct = (
+        round(100.0 * (1.0 - float(post_ms) / float(base_ms)), 2)
+        if base_ms and post_ms is not None
+        else None
+    )
+    return base_ms, post_ms, pct
+
+
+def _rows_rounding_warnings(label: str, res: GradeResult) -> list[str]:
+    out: list[str] = []
+    for phase in ("baseline", "post_fix"):
+        m = res.details.get(phase) or {}
+        bound, total = m.get("rows_rounding_bound"), m.get("total_rows")
+        if not bound:
+            continue
+        if not total or 100.0 * float(bound) / float(total) >= ROWS_ROUNDING_WARN_PCT:
+            out.append(
+                f"{label} {phase}: rows metric may be off by up to {bound} of {total} rows "
+                "(EXPLAIN rounds per-loop 'Rows Removed by ...' on nodes with many loops)"
+            )
+    return out
 
 
 def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, Any]:
@@ -920,6 +978,7 @@ def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, A
         _fix_to_submission(scenario, scenario.grading.reference_fix),
         time_runs=SELF_CHECK_TIME_RUNS,
     )
+    warnings: list[str] = []
     alternates = [
         grade_submission(runner, scenario, _fix_to_submission(scenario, fix))
         for fix in scenario.grading.alternate_fixes
@@ -932,20 +991,32 @@ def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, A
     # reference fix must make it clearly faster in plain-execution latency (median of
     # SELF_CHECK_TIME_RUNS). Blocks over-weight repeated hits on hot pages, so a "fault" that
     # only exists in the metric (fewer blocks, same or worse latency) is caught here.
-    timing = reference.details.get("timing") or {}
-    base_ms = (timing.get("baseline") or {}).get("median_ms")
-    post_ms = (timing.get("post_fix") or {}).get("median_ms")
-    time_reduction_pct = (
-        round(100.0 * (1.0 - float(post_ms) / float(base_ms)), 2)
-        if base_ms and post_ms is not None
-        else None
-    )
-    time_ok = (
-        base_ms is not None
-        and base_ms >= MIN_BASELINE_TIME_MS
-        and time_reduction_pct is not None
-        and time_reduction_pct >= MIN_REFERENCE_TIME_REDUCTION_PCT
-    )
+    # Latency is load-sensitive: a missed reduction is re-measured once on a fresh clone
+    # before it fails the check. The absolute floor only warns (a faster machine is not a
+    # broken scenario); the relative reduction is what catches metric-only faults.
+    base_ms, post_ms, time_reduction_pct = _reference_timing(reference)
+    timing_attempts = [[base_ms, post_ms, time_reduction_pct]]
+    if time_reduction_pct is None or time_reduction_pct < MIN_REFERENCE_TIME_REDUCTION_PCT:
+        retry = grade_submission(
+            runner,
+            scenario,
+            _fix_to_submission(scenario, scenario.grading.reference_fix),
+            time_runs=SELF_CHECK_TIME_RUNS,
+        )
+        base_ms, post_ms, time_reduction_pct = _reference_timing(retry)
+        timing_attempts.append([base_ms, post_ms, time_reduction_pct])
+    time_ok = time_reduction_pct is not None and time_reduction_pct >= MIN_REFERENCE_TIME_REDUCTION_PCT
+    if base_ms is None or base_ms < MIN_BASELINE_TIME_MS:
+        warnings.append(
+            f"reference baseline {base_ms} ms < {MIN_BASELINE_TIME_MS} ms: "
+            "the target may not read as a slow query on this machine"
+        )
+    if scenario.grading.metric == "rows":
+        warnings += _rows_rounding_warnings("reference", reference)
+        for i, a in enumerate(alternates):
+            warnings += _rows_rounding_warnings(f"alternate[{i}]", a)
+        for i, n in enumerate(negatives):
+            warnings += _rows_rounding_warnings(f"negative[{i}]", n)
     ok = (
         reference.passed
         and time_ok
@@ -962,6 +1033,8 @@ def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, A
         "reference_time_ms": [base_ms, post_ms],
         "reference_time_reduction_pct": time_reduction_pct,
         "reference_time_ok": time_ok,
+        "reference_time_attempts": timing_attempts,
+        "warnings": warnings,
         "alternates": [a.to_dict() for a in alternates],
         "negatives": [n.to_dict() for n in negatives],
     }

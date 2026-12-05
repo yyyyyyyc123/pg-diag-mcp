@@ -136,8 +136,9 @@ class Scenario:
     workload: list[WorkloadItem]
     grading: GradingSpec
     failing_sql: list[str] = field(default_factory=list)
-    # Optional SQLSTATE every failing_sql statement must raise (e.g. "57014" query_canceled),
+    # SQLSTATE every non-SET failing_sql statement must raise (e.g. "57014" query_canceled),
     # so a typo that fails with a syntax error is not mistaken for the intended failure.
+    # Required whenever failing_sql has a statement that must fail.
     failing_sqlstate: str | None = None
     assert_sql: list[str] = field(default_factory=list)
 
@@ -183,6 +184,19 @@ def _parse_sqlstate(value: Any, sid: str) -> str | None:
     if not (isinstance(value, str) and re.fullmatch(r"[0-9A-Z]{5}", value)):
         raise ScenarioError(f"{sid}: setup.failing_sqlstate must be a 5-character SQLSTATE such as '57014'")
     return value
+
+
+def _parse_threshold(g: dict[str, Any], sid: str) -> float:
+    value = g.get("min_reduction_pct")
+    if value is None:
+        # Never default: a forgotten threshold would silently grade against some fixed number.
+        raise ScenarioError(f"{sid}: grading.min_reduction_pct is required")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 100:
+        raise ScenarioError(f"{sid}: grading.min_reduction_pct must be a number in (0, 100], got {value!r}")
+    return float(value)
+
+
+_SET_OR_RESET_RE = re.compile(r"\s*(SET|RESET)\b", re.I)
 
 
 def load_scenario(path: str | Path) -> Scenario:
@@ -244,7 +258,7 @@ def load_scenario(path: str | Path) -> Scenario:
     post_rel = g.get("post_analyze_stats")
     grading = GradingSpec(
         target_params=target_params,
-        min_reduction_pct=float(g.get("min_reduction_pct", 50.0)),
+        min_reduction_pct=_parse_threshold(g, sid),
         metric=_parse_metric(g.get("metric"), sid),
         reference_fix=_parse_fix(g.get("reference_fix") or {}, f"{sid}.grading.reference_fix"),
         negative_fixes=[
@@ -258,6 +272,14 @@ def load_scenario(path: str | Path) -> Scenario:
         post_analyze_stats=(base_dir / (post_rel or "post_analyze_stats.json")).resolve(),
     )
 
+    failing_sql = _as_str_list(setup.get("failing_sql"), f"{sid}.setup.failing_sql")
+    failing_sqlstate = _parse_sqlstate(setup.get("failing_sqlstate"), sid)
+    if failing_sqlstate is None and any(not _SET_OR_RESET_RE.match(s) for s in failing_sql):
+        raise ScenarioError(
+            f"{sid}: setup.failing_sqlstate is required when setup.failing_sql has a statement "
+            "that must fail (otherwise any error, even a syntax error, would count)"
+        )
+
     return Scenario(
         id=sid,
         split=split,
@@ -270,8 +292,8 @@ def load_scenario(path: str | Path) -> Scenario:
         data_sql=_as_str_list(setup.get("data_sql"), f"{sid}.setup.data_sql"),
         workload=workload,
         grading=grading,
-        failing_sql=_as_str_list(setup.get("failing_sql"), f"{sid}.setup.failing_sql"),
-        failing_sqlstate=_parse_sqlstate(setup.get("failing_sqlstate"), sid),
+        failing_sql=failing_sql,
+        failing_sqlstate=failing_sqlstate,
         assert_sql=_as_str_list(setup.get("assert_sql"), f"{sid}.setup.assert_sql"),
     )
 
@@ -405,14 +427,14 @@ class ScenarioRunner:
             with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
                 for stmt in scenario.failing_sql:
                     sql_text = stmt.replace("{db}", db_ident)
-                    if re.match(r"\s*(SET|RESET)\b", sql_text, re.I):
+                    if _SET_OR_RESET_RE.match(sql_text):
                         cur.execute(sql_text)
                         continue
                     try:
                         cur.execute(sql_text)
                     except psycopg.Error as exc:
                         expected = scenario.failing_sqlstate
-                        if expected is not None and exc.sqlstate != expected:
+                        if exc.sqlstate != expected:
                             raise ScenarioError(
                                 f"{scenario.id}: setup.failing_sql failed with SQLSTATE "
                                 f"{exc.sqlstate}, expected {expected}: {sql_text[:120]}: {exc}"
