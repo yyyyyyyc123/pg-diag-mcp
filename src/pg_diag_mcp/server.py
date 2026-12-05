@@ -1,8 +1,9 @@
-"""FastMCP server & in-process DiagnosticService dispatcher for pg-diag-mcp.
+"""MCPServer (mcp 2.x) & in-process DiagnosticService dispatcher for pg-diag-mcp.
 
 Registers tools according to `config.ablation_profile`:
   - Profile A (default), B, C: The 7 coarse-grained diagnostic tools
-  - Profile D: 10 fine-grained unmerged catalog/explain tools
+  - Profile D: 13 fine-grained unmerged tools reusing Profile A's exact underlying functions
+    and distilled plan logic (differs from A ONLY in tool granularity)
   - Profile E: Single `execute_sql` read-only baseline tool (50,000-char fallback cap)
 
 Note: `submit_diagnosis` is NEVER registered on any MCP server; it is injected
@@ -29,16 +30,19 @@ from pg_diag_mcp.models import ExplainMode, SlowQuerySortBy
 from pg_diag_mcp.tools.baseline import run_raw_execute_sql
 from pg_diag_mcp.tools.explain import run_explain_query
 from pg_diag_mcp.tools.fine_grained import (
-    fg_get_column_pg_stats,
-    fg_get_pg_settings,
-    fg_get_server_info,
-    fg_get_table_columns,
+    fg_check_query_equivalence,
+    fg_compare_query_plans,
+    fg_explain_query,
+    fg_find_slow_queries,
+    fg_get_database_metrics,
+    fg_get_server_and_settings,
+    fg_get_table_column_stats,
     fg_get_table_indexes,
-    fg_get_table_vacuum_stats,
-    fg_hypopg_explain,
-    fg_list_user_tables,
-    fg_query_pg_stat_statements,
-    fg_raw_explain_json,
+    fg_get_table_schema,
+    fg_get_table_size_and_health,
+    fg_list_tables_health,
+    fg_parse_query_targets,
+    fg_simulate_indexes,
 )
 from pg_diag_mcp.tools.index_simulator import run_simulate_indexes
 from pg_diag_mcp.tools.overview import run_db_overview
@@ -46,6 +50,13 @@ from pg_diag_mcp.tools.query_comparator import run_compare_queries
 from pg_diag_mcp.tools.query_context import run_get_query_context
 from pg_diag_mcp.tools.slow_queries import run_find_slow_queries
 from pg_diag_mcp.tools.table_inspector import run_inspect_table
+
+__all__ = [
+    "DiagnosticService",
+    "FastMCP",
+    "MCPServer",
+    "create_mcp_server",
+]
 
 
 def _to_json_text(payload: dict[str, Any]) -> str:
@@ -176,6 +187,120 @@ class DiagnosticService:
             detail=detail,
         )
 
+    # --- 13 Fine-Grained Tools (Profile D — exact decomposition of Profile A) ---
+
+    def get_server_and_settings(self, detail: DetailLevel = "summary") -> dict[str, Any]:
+        return self._safe_call(fg_get_server_and_settings, detail=detail)
+
+    def get_database_metrics(self, detail: DetailLevel = "summary") -> dict[str, Any]:
+        return self._safe_call(fg_get_database_metrics, detail=detail)
+
+    def list_tables_health(self, detail: DetailLevel = "summary") -> dict[str, Any]:
+        return self._safe_call(fg_list_tables_health, detail=detail)
+
+    def get_table_schema(
+        self,
+        table_name: str,
+        schema_name: str = "public",
+        detail: DetailLevel = "summary",
+    ) -> dict[str, Any]:
+        return self._safe_call(
+            fg_get_table_schema,
+            table_name=table_name,
+            schema_name=schema_name,
+            detail=detail,
+        )
+
+    def get_table_indexes(
+        self,
+        table_name: str,
+        schema_name: str = "public",
+        detail: DetailLevel = "summary",
+    ) -> dict[str, Any]:
+        return self._safe_call(
+            fg_get_table_indexes,
+            table_name=table_name,
+            schema_name=schema_name,
+            detail=detail,
+        )
+
+    def get_table_size_and_health(
+        self,
+        table_name: str,
+        schema_name: str = "public",
+        detail: DetailLevel = "summary",
+    ) -> dict[str, Any]:
+        return self._safe_call(
+            fg_get_table_size_and_health,
+            table_name=table_name,
+            schema_name=schema_name,
+            detail=detail,
+        )
+
+    def get_table_column_stats(
+        self,
+        table_name: str,
+        schema_name: str = "public",
+        detail: DetailLevel = "summary",
+    ) -> dict[str, Any]:
+        return self._safe_call(
+            fg_get_table_column_stats,
+            table_name=table_name,
+            schema_name=schema_name,
+            detail=detail,
+        )
+
+    def parse_query_targets(
+        self,
+        sql: str | None = None,
+        query_id: str | None = None,
+        mode: Literal["auto", "generic", "estimate", "analyze"] = "auto",
+        params: list[Any] | None = None,
+        auto_sample: bool = False,
+        detail: DetailLevel = "summary",
+    ) -> dict[str, Any]:
+        return self._safe_call(
+            fg_parse_query_targets,
+            sql=sql,
+            query_id=query_id,
+            mode=mode,
+            params=params,
+            auto_sample=auto_sample,
+            detail=detail,
+        )
+
+    def check_query_equivalence(
+        self,
+        original_sql: str,
+        rewritten_sql: str,
+        params: list[Any] | None = None,
+        detail: DetailLevel = "summary",
+    ) -> dict[str, Any]:
+        return self._safe_call(
+            fg_check_query_equivalence,
+            original_sql=original_sql,
+            rewritten_sql=rewritten_sql,
+            params=params,
+            detail=detail,
+        )
+
+    def compare_query_plans(
+        self,
+        original_sql: str,
+        rewritten_sql: str,
+        params: list[Any] | None = None,
+        detail: DetailLevel = "summary",
+        run_warmup: bool = True,
+    ) -> dict[str, Any]:
+        return self._safe_call(
+            fg_compare_query_plans,
+            original_sql=original_sql,
+            rewritten_sql=rewritten_sql,
+            params=params,
+            detail=detail,
+            run_warmup=run_warmup,
+        )
+
     # --- Control Baseline (Profile E) ---
 
     def execute_sql(self, sql: str) -> dict[str, Any]:
@@ -210,11 +335,12 @@ def create_mcp_server(
     return mcp
 
 
-def _register_ergonomic_tools(mcp: FastMCP, svc: DiagnosticService) -> None:
+def _register_ergonomic_tools(mcp: MCPServer, svc: DiagnosticService) -> None:
     @mcp.tool()
     def db_overview(detail: DetailLevel = "summary") -> str:
-        """Inspect PostgreSQL version, extensions (`pg_stat_statements`, `hypopg`, `pg_trgm`),
-        key planner/vacuum settings, database size, top tables, and table health anomalies.
+        """Inspect PostgreSQL version, extensions (`pg_stat_statements`, `hypopg`, `pgstattuple`),
+        key planner/vacuum settings, database size, top tables (with `pgstattuple_approx` bloat on
+        the largest tables or dead-tuple tables), and 3-signal stale-statistics anomalies.
 
         WHEN TO USE:
         - Call ONCE at the start of a diagnostic session when you do not yet know the PG version,
@@ -253,7 +379,8 @@ def _register_ergonomic_tools(mcp: FastMCP, svc: DiagnosticService) -> None:
           `get_query_context(sql=...)`.
         """
         return _to_json_text(
-            svc.find_slow_queries(
+            svc._safe_call(
+                fg_find_slow_queries,
                 sort_by=sort_by,
                 page_size=page_size,
                 cursor=cursor,
@@ -274,7 +401,8 @@ def _register_ergonomic_tools(mcp: FastMCP, svc: DiagnosticService) -> None:
     ) -> str:
         """One-stop context gatherer: resolves `sql` or `query_id`, extracts referenced tables,
         runs a safe summarized `EXPLAIN` (with optional `auto_sample` from `pg_stats`), and
-        bundles columns, indexes, bloat, and statistics for every referenced table in 1 call.
+        bundles columns, indexes, `pgstattuple_approx` bloat, and statistics for every referenced
+        table in 1 call.
 
         WHEN TO USE:
         - Your primary starting tool whenever you have a specific `sql` or `query_id` to diagnose.
@@ -325,7 +453,8 @@ def _register_ergonomic_tools(mcp: FastMCP, svc: DiagnosticService) -> None:
         - Never pass `CREATE INDEX`, `VACUUM`, `ANALYZE`, or `EXPLAIN ...` wrapper keywords.
         """
         return _to_json_text(
-            svc.explain_query(
+            svc._safe_call(
+                fg_explain_query,
                 sql=sql,
                 query_id=query_id,
                 mode=mode,
@@ -342,8 +471,8 @@ def _register_ergonomic_tools(mcp: FastMCP, svc: DiagnosticService) -> None:
         detail: DetailLevel = "summary",
     ) -> str:
         """Inspect a single table's columns, exact data types, existing index definitions & scan
-        counts, heap/index sizes, dead-tuple bloat, last analyze/vacuum timestamps, and `pg_stats`
-        column cardinality/skew (`detail='full'` includes top MCVs and frequencies).
+        counts, heap/index sizes, `pgstattuple_approx` dead-tuple bloat, 3-signal stale-stats
+        indicators, and `pg_stats` column cardinality/skew (`detail='full'` includes top MCVs).
 
         WHEN TO USE:
         - When you need `detail='full'` column value distributions (MCVs) or when inspecting a
@@ -397,8 +526,9 @@ def _register_ergonomic_tools(mcp: FastMCP, svc: DiagnosticService) -> None:
         detail: DetailLevel = "summary",
     ) -> str:
         """Execute `original_sql` and `rewritten_sql` inside one `REPEATABLE READ` read-only
-        transaction to verify (1) multiset result equivalence (order-independent, with tolerance
-        for `float4`/`float8` columns) and (2) `BUFFERS` (`shared_hit + shared_read`) reduction.
+        transaction to verify (1) multiset result equivalence (order-independent, numeric value
+        equality via `trim_scale()`, float tolerance) and (2) `BUFFERS` reduction (`shared_buffers`
+        is the primary metric; `wall_time_speedup_x` is warmed and marked `indicative_only`).
 
         WHEN TO USE:
         - ALWAYS call before recommending `fix_type='rewrite'` to prove semantic equivalence and
@@ -417,114 +547,191 @@ def _register_ergonomic_tools(mcp: FastMCP, svc: DiagnosticService) -> None:
         )
 
 
-def _register_fine_grained_tools(mcp: FastMCP, svc: DiagnosticService) -> None:
-    """Ablation Profile D: 10 narrow unmerged tools (same error hints & budgets as A)."""
+def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None:
+    """Ablation Profile D: 13 fine-grained tools reusing Profile A's exact underlying logic."""
 
     @mcp.tool()
-    def get_server_info(detail: DetailLevel = "summary") -> str:
-        """Return PostgreSQL version and installed extensions."""
-        return _to_json_text(svc._safe_call(fg_get_server_info, detail=detail))
+    def get_server_and_settings(detail: DetailLevel = "summary") -> str:
+        """Return PostgreSQL version, extension readiness, and key planner/vacuum settings."""
+        return _to_json_text(svc.get_server_and_settings(detail=detail))
 
     @mcp.tool()
-    def get_pg_settings(detail: DetailLevel = "summary") -> str:
-        """Return planner, memory, and autovacuum settings from pg_settings."""
-        return _to_json_text(svc._safe_call(fg_get_pg_settings, detail=detail))
+    def get_database_metrics(detail: DetailLevel = "summary") -> str:
+        """Return database size, cache hit percentage, temp files, deadlocks, and unused index count."""
+        return _to_json_text(svc.get_database_metrics(detail=detail))
 
     @mcp.tool()
-    def list_user_tables(detail: DetailLevel = "summary") -> str:
-        """List user tables and total byte sizes."""
-        return _to_json_text(svc._safe_call(fg_list_user_tables, detail=detail))
+    def list_tables_health(detail: DetailLevel = "summary") -> str:
+        """Return top user tables (with selective `pgstattuple_approx` bloat) and tables needing attention."""
+        return _to_json_text(svc.list_tables_health(detail=detail))
 
     @mcp.tool()
-    def get_table_columns(
-        table_name: str, schema_name: str = "public", detail: DetailLevel = "summary"
+    def find_slow_queries(
+        sort_by: SlowQuerySortBy = "total_time",
+        page_size: int = 10,
+        cursor: str | None = None,
+        min_calls: int = 1,
+        include_system: bool = False,
+        detail: DetailLevel = "summary",
     ) -> str:
-        """Return column names, types, and nullability for a table."""
+        """Fetch paginated slow queries from `pg_stat_statements` with stable `query_id` handles."""
         return _to_json_text(
             svc._safe_call(
-                fg_get_table_columns,
-                table_name=table_name,
-                schema_name=schema_name,
+                fg_find_slow_queries,
+                sort_by=sort_by,
+                page_size=page_size,
+                cursor=cursor,
+                min_calls=min_calls,
+                include_system=include_system,
                 detail=detail,
             )
+        )
+
+    @mcp.tool()
+    def parse_query_targets(
+        sql: str | None = None,
+        query_id: str | None = None,
+        mode: Literal["auto", "generic", "estimate", "analyze"] = "auto",
+        params: list[Any] | None = None,
+        auto_sample: bool = False,
+        detail: DetailLevel = "summary",
+    ) -> str:
+        """Resolve `sql` or `query_id`, extract `$n` placeholders, and list referenced base tables."""
+        return _to_json_text(
+            svc.parse_query_targets(
+                sql=sql,
+                query_id=query_id,
+                mode=mode,
+                params=params,
+                auto_sample=auto_sample,
+                detail=detail,
+            )
+        )
+
+    @mcp.tool()
+    def explain_query(
+        sql: str | None = None,
+        query_id: str | None = None,
+        mode: ExplainMode = "estimate",
+        params: list[Any] | None = None,
+        auto_sample: bool = False,
+        detail: DetailLevel = "summary",
+    ) -> str:
+        """Run distilled `EXPLAIN` (`generic`, `estimate`, `analyze`) with `params` and `auto_sample`."""
+        return _to_json_text(
+            svc._safe_call(
+                fg_explain_query,
+                sql=sql,
+                query_id=query_id,
+                mode=mode,
+                params=params,
+                auto_sample=auto_sample,
+                detail=detail,
+            )
+        )
+
+    @mcp.tool()
+    def get_table_schema(
+        table_name: str,
+        schema_name: str = "public",
+        detail: DetailLevel = "summary",
+    ) -> str:
+        """Return column names, exact SQL data types, nullability, and defaults for a table."""
+        return _to_json_text(
+            svc.get_table_schema(table_name=table_name, schema_name=schema_name, detail=detail)
         )
 
     @mcp.tool()
     def get_table_indexes(
-        table_name: str, schema_name: str = "public", detail: DetailLevel = "summary"
-    ) -> str:
-        """Return index definitions and scan counts for a table."""
-        return _to_json_text(
-            svc._safe_call(
-                fg_get_table_indexes,
-                table_name=table_name,
-                schema_name=schema_name,
-                detail=detail,
-            )
-        )
-
-    @mcp.tool()
-    def get_table_vacuum_stats(
-        table_name: str, schema_name: str = "public", detail: DetailLevel = "summary"
-    ) -> str:
-        """Return live/dead tuple counts and vacuum/analyze timestamps for a table."""
-        return _to_json_text(
-            svc._safe_call(
-                fg_get_table_vacuum_stats,
-                table_name=table_name,
-                schema_name=schema_name,
-                detail=detail,
-            )
-        )
-
-    @mcp.tool()
-    def get_column_pg_stats(
-        table_name: str, schema_name: str = "public", detail: DetailLevel = "summary"
-    ) -> str:
-        """Return pg_stats rows for a table."""
-        return _to_json_text(
-            svc._safe_call(
-                fg_get_column_pg_stats,
-                table_name=table_name,
-                schema_name=schema_name,
-                detail=detail,
-            )
-        )
-
-    @mcp.tool()
-    def query_pg_stat_statements(limit: int = 20, detail: DetailLevel = "summary") -> str:
-        """Return top queries by total_exec_time from pg_stat_statements."""
-        return _to_json_text(
-            svc._safe_call(fg_query_pg_stat_statements, limit=limit, detail=detail)
-        )
-
-    @mcp.tool()
-    def raw_explain_json(
-        sql: str,
-        analyze: bool = False,
-        generic_plan: bool = False,
+        table_name: str,
+        schema_name: str = "public",
         detail: DetailLevel = "summary",
     ) -> str:
-        """Return raw PostgreSQL EXPLAIN (FORMAT JSON) output for a query."""
+        """Return index definitions, sizes, validity, and scan counts for a table."""
+        return _to_json_text(
+            svc.get_table_indexes(table_name=table_name, schema_name=schema_name, detail=detail)
+        )
+
+    @mcp.tool()
+    def get_table_size_and_health(
+        table_name: str,
+        schema_name: str = "public",
+        detail: DetailLevel = "summary",
+    ) -> str:
+        """Return heap/index sizes, `pgstattuple_approx` bloat, and 3-signal stale-stats indicators."""
+        return _to_json_text(
+            svc.get_table_size_and_health(
+                table_name=table_name, schema_name=schema_name, detail=detail
+            )
+        )
+
+    @mcp.tool()
+    def get_table_column_stats(
+        table_name: str,
+        schema_name: str = "public",
+        detail: DetailLevel = "summary",
+    ) -> str:
+        """Return `pg_stats` column cardinality, null fraction, correlation, and MCV previews."""
+        return _to_json_text(
+            svc.get_table_column_stats(
+                table_name=table_name, schema_name=schema_name, detail=detail
+            )
+        )
+
+    @mcp.tool()
+    def simulate_indexes(
+        sql: str,
+        index_ddls: list[str],
+        params: list[Any] | None = None,
+        detail: DetailLevel = "summary",
+    ) -> str:
+        """Virtually create 1–3 candidate indexes via `hypopg` and compare distilled planner costs."""
         return _to_json_text(
             svc._safe_call(
-                fg_raw_explain_json,
+                fg_simulate_indexes,
                 sql=sql,
-                analyze=analyze,
-                generic_plan=generic_plan,
+                index_ddls=index_ddls,
+                params=params,
                 detail=detail,
             )
         )
 
     @mcp.tool()
-    def hypopg_explain(sql: str, index_ddl: str, detail: DetailLevel = "summary") -> str:
-        """Create a single virtual index via hypopg and return raw EXPLAIN (FORMAT JSON)."""
+    def check_query_equivalence(
+        original_sql: str,
+        rewritten_sql: str,
+        params: list[Any] | None = None,
+        detail: DetailLevel = "summary",
+    ) -> str:
+        """Verify multiset result equivalence (numeric value equality + float tolerance) of two SELECTs."""
         return _to_json_text(
-            svc._safe_call(fg_hypopg_explain, sql=sql, index_ddl=index_ddl, detail=detail)
+            svc.check_query_equivalence(
+                original_sql=original_sql,
+                rewritten_sql=rewritten_sql,
+                params=params,
+                detail=detail,
+            )
+        )
+
+    @mcp.tool()
+    def compare_query_plans(
+        original_sql: str,
+        rewritten_sql: str,
+        params: list[Any] | None = None,
+        detail: DetailLevel = "summary",
+    ) -> str:
+        """Compare warmed `EXPLAIN (ANALYZE, BUFFERS)` plans and `shared_buffers` delta of two SELECTs."""
+        return _to_json_text(
+            svc.compare_query_plans(
+                original_sql=original_sql,
+                rewritten_sql=rewritten_sql,
+                params=params,
+                detail=detail,
+            )
         )
 
 
-def _register_baseline_execute_sql(mcp: FastMCP, svc: DiagnosticService) -> None:
+def _register_baseline_execute_sql(mcp: MCPServer, svc: DiagnosticService) -> None:
     """Ablation Profile E: community-style single read-only SQL tool (50k-char cap)."""
 
     @mcp.tool()

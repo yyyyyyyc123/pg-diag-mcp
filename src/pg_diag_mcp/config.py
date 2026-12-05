@@ -34,6 +34,7 @@ class ServerConfig:
     allow_write_analyze: bool = False
     summary_char_budget: int = 4_500
     full_char_budget: int = 16_000
+    overview_bloat_top_n: int = 5
     ablation_profile: AblationProfile = "A"
     pool_min_size: int = 1
     pool_max_size: int = 6
@@ -71,5 +72,6 @@ class ServerConfig:
             ),
             summary_char_budget=int(os.environ.get("PG_DIAG_SUMMARY_CHAR_BUDGET", "4500")),
             full_char_budget=int(os.environ.get("PG_DIAG_FULL_CHAR_BUDGET", "16000")),
+            overview_bloat_top_n=max(0, int(os.environ.get("PG_DIAG_OVERVIEW_BLOAT_TOP_N", "5"))),
             ablation_profile=raw_profile,  # type: ignore[arg-type]
         )

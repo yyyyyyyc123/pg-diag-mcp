@@ -74,9 +74,9 @@ def test_no_blanket_function_grant_to_mcp_readonly() -> None:
     from pathlib import Path
 
     repo = Path(__file__).resolve().parents[1]
-    initdb_sql = (repo / "docker" / "postgres" / "initdb" / "01_roles_and_extensions.sql").read_text(
-        encoding="utf-8"
-    )
+    initdb_sql = (
+        repo / "docker" / "postgres" / "initdb" / "01_roles_and_extensions.sql"
+    ).read_text(encoding="utf-8")
 
     script_path = repo / "scripts" / "seed_ecommerce.py"
     spec = importlib.util.spec_from_file_location("seed_ecommerce_grants", script_path)
@@ -85,7 +85,9 @@ def test_no_blanket_function_grant_to_mcp_readonly() -> None:
     sys.modules["seed_ecommerce_grants"] = mod
     spec.loader.exec_module(mod)
 
-    blanket = re.compile(r"^\s*GRANT\s+EXECUTE\s+ON\s+ALL\s+FUNCTIONS", re.IGNORECASE | re.MULTILINE)
+    blanket = re.compile(
+        r"^\s*GRANT\s+EXECUTE\s+ON\s+ALL\s+FUNCTIONS", re.IGNORECASE | re.MULTILINE
+    )
     for name, text in (("initdb", initdb_sql), ("seed SCHEMA_DDL", mod.SCHEMA_DDL)):
         assert not blanket.search(text), f"blanket EXECUTE grant found in {name}"
         assert "REVOKE EXECUTE ON FUNCTION pg_stat_statements_reset" in text, name

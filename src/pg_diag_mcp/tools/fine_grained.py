@@ -1,91 +1,110 @@
-"""Ablation Profile D: unmerged fine-grained catalog & planner tools.
+"""Ablation Profile D: fine-grained unmerged tools strictly reusing Profile A internals.
 
-Single-variable ablation design:
-Compared with Profile A, Profile D changes ONLY tool granularity (splitting the 7
-merged tools into 10 narrow 1-API-per-view tools) while keeping identical structured
-error envelopes and character-budget enforcement (`finalize_response`).
+Single-variable ablation guarantee:
+Compared with Profile A (7 coarse-grained tools), Profile D changes ONLY tool granularity
+(13 single-aspect tools) while preserving 100% identical capabilities and behavior:
+  - Same underlying catalog/planner helpers and distilled `summarize_explain_json` (NEVER raw JSON)
+  - Full `params`, `auto_sample`, `query_id`, virtual `hypopg` simulation, and rewrite equivalence/deltas
+  - Same structured error envelopes and recursive `finalize_response` character budgets
+  - Exact union property: the output of every Profile A tool equals the composition of its
+    corresponding Profile D tool outputs.
+
+Mapping from Profile A -> Profile D:
+  1. `db_overview`       == `get_server_and_settings` U `get_database_metrics` U `list_tables_health`
+  2. `find_slow_queries` == `find_slow_queries`
+  3. `get_query_context` == `parse_query_targets` + `explain_query` + 4 `get_table_*` tools per table
+  4. `explain_query`     == `explain_query`
+  5. `inspect_table`     == `get_table_size_and_health` U `get_table_schema` U `get_table_indexes` U `get_table_column_stats`
+  6. `simulate_indexes`  == `simulate_indexes`
+  7. `compare_queries`   == `check_query_equivalence` U `compare_query_plans`
 """
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Sequence
+from typing import Any, Literal
 
 from pg_diag_mcp.budget import finalize_response
 from pg_diag_mcp.config import DetailLevel
 from pg_diag_mcp.db import DatabaseManager
-from pg_diag_mcp.errors import DiagnosticToolError, ErrorCode
-from pg_diag_mcp.safety import analyze_sql, ensure_explainable, validate_index_ddl
+from pg_diag_mcp.models import ExplainMode, SlowQuerySortBy
+from pg_diag_mcp.safety import (
+    analyze_sql,
+    bind_positional_params,
+    ensure_read_only_select,
+)
+from pg_diag_mcp.tools.explain import run_explain_query
+from pg_diag_mcp.tools.index_simulator import run_simulate_indexes
+from pg_diag_mcp.tools.overview import (
+    fetch_database_metrics_section,
+    fetch_server_and_settings_section,
+    fetch_tables_health_section,
+)
+from pg_diag_mcp.tools.query_comparator import (
+    DEFAULT_FLOAT_ABS_TOL,
+    DEFAULT_FLOAT_REL_TOL,
+    compute_equivalence_on_cursor,
+    compute_plans_delta_on_cursor,
+)
+from pg_diag_mcp.tools.query_context import resolve_query_targets_on_cursor
+from pg_diag_mcp.tools.slow_queries import run_find_slow_queries
+from pg_diag_mcp.tools.table_inspector import (
+    fetch_table_column_stats_section,
+    fetch_table_indexes_section,
+    fetch_table_schema_section,
+    fetch_table_size_and_health_section,
+    parse_qualified_table_name,
+    resolve_table_relation,
+)
+
+# --- Decomposition of `db_overview` (3 tools) ---
 
 
-def fg_get_server_info(db: DatabaseManager, *, detail: DetailLevel = "summary") -> dict[str, Any]:
+def fg_get_server_and_settings(
+    db: DatabaseManager,
+    *,
+    detail: DetailLevel = "summary",
+) -> dict[str, Any]:
     with db.readonly_sandbox() as cur:
-        cur.execute("SELECT current_database() AS db, version() AS version")
-        row = cur.fetchone() or {}
-        cur.execute("SELECT extname, extversion FROM pg_extension ORDER BY extname")
-        exts = cur.fetchall()
-    return finalize_response(
-        {"database": row.get("db"), "version": row.get("version"), "extensions": exts},
-        detail=detail,
-        config=db.config,
-        list_key="extensions",
-    )
+        sec = fetch_server_and_settings_section(db, cur, detail=detail)
+    return finalize_response(sec, detail=detail, config=db.config)
 
 
-def fg_get_pg_settings(db: DatabaseManager, *, detail: DetailLevel = "summary") -> dict[str, Any]:
+def fg_get_database_metrics(
+    db: DatabaseManager,
+    *,
+    detail: DetailLevel = "summary",
+) -> dict[str, Any]:
     with db.readonly_sandbox() as cur:
-        cur.execute(
-            """
-            SELECT name, setting, unit, category
-            FROM pg_settings
-            WHERE category ILIKE '%%Query Tuning%%'
-               OR category ILIKE '%%Resource Usage%%'
-               OR category ILIKE '%%Autovacuum%%'
-            ORDER BY name
-            """
-        )
-        rows = cur.fetchall()
-    return finalize_response(
-        {"settings": rows}, detail=detail, config=db.config, list_key="settings"
-    )
+        sec = fetch_database_metrics_section(cur)
+    return finalize_response(sec, detail=detail, config=db.config)
 
 
-def fg_list_user_tables(db: DatabaseManager, *, detail: DetailLevel = "summary") -> dict[str, Any]:
+def fg_list_tables_health(
+    db: DatabaseManager,
+    *,
+    detail: DetailLevel = "summary",
+) -> dict[str, Any]:
     with db.readonly_sandbox() as cur:
-        cur.execute(
-            """
-            SELECT schemaname, relname AS table_name, pg_total_relation_size(relid) AS total_bytes
-            FROM pg_stat_user_tables
-            ORDER BY total_bytes DESC
-            """
-        )
-        rows = cur.fetchall()
-    return finalize_response({"tables": rows}, detail=detail, config=db.config, list_key="tables")
+        sec = fetch_tables_health_section(db, cur, detail=detail)
+    return finalize_response(sec, detail=detail, config=db.config, list_key="top_tables")
 
 
-def fg_get_table_columns(
+# --- Decomposition of `inspect_table` (4 tools) ---
+
+
+def fg_get_table_schema(
     db: DatabaseManager,
     *,
     table_name: str,
     schema_name: str = "public",
     detail: DetailLevel = "summary",
 ) -> dict[str, Any]:
+    norm_schema, norm_table = parse_qualified_table_name(table_name, schema_name)
     with db.readonly_sandbox() as cur:
-        cur.execute(
-            """
-            SELECT
-                a.attname AS column_name,
-                pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
-                NOT a.attnotnull AS nullable
-            FROM pg_attribute a
-            JOIN pg_class c ON c.oid = a.attrelid
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = %s AND c.relname = %s AND a.attnum > 0 AND NOT a.attisdropped
-            ORDER BY a.attnum
-            """,
-            (schema_name, table_name),
-        )
-        rows = cur.fetchall()
-    return finalize_response({"columns": rows}, detail=detail, config=db.config, list_key="columns")
+        rel = resolve_table_relation(cur, table_name=norm_table, schema_name=norm_schema)
+        sec = fetch_table_schema_section(cur, rel)
+    return finalize_response(sec, detail=detail, config=db.config, list_key="columns")
 
 
 def fg_get_table_indexes(
@@ -95,167 +114,213 @@ def fg_get_table_indexes(
     schema_name: str = "public",
     detail: DetailLevel = "summary",
 ) -> dict[str, Any]:
+    norm_schema, norm_table = parse_qualified_table_name(table_name, schema_name)
     with db.readonly_sandbox() as cur:
-        cur.execute(
-            """
-            SELECT
-                ic.relname AS index_name,
-                pg_get_indexdef(ic.oid) AS index_def,
-                COALESCE(sui.idx_scan, 0) AS idx_scan
-            FROM pg_index ix
-            JOIN pg_class t ON t.oid = ix.indrelid
-            JOIN pg_namespace n ON n.oid = t.relnamespace
-            JOIN pg_class ic ON ic.oid = ix.indexrelid
-            LEFT JOIN pg_stat_user_indexes sui ON sui.indexrelid = ix.indexrelid
-            WHERE n.nspname = %s AND t.relname = %s
-            """,
-            (schema_name, table_name),
-        )
-        rows = cur.fetchall()
-    return finalize_response({"indexes": rows}, detail=detail, config=db.config, list_key="indexes")
+        rel = resolve_table_relation(cur, table_name=norm_table, schema_name=norm_schema)
+        sec = fetch_table_indexes_section(cur, rel, detail=detail)
+    return finalize_response(sec, detail=detail, config=db.config, list_key="indexes")
 
 
-def fg_get_table_vacuum_stats(
+def fg_get_table_size_and_health(
     db: DatabaseManager,
     *,
     table_name: str,
     schema_name: str = "public",
     detail: DetailLevel = "summary",
 ) -> dict[str, Any]:
+    norm_schema, norm_table = parse_qualified_table_name(table_name, schema_name)
     with db.readonly_sandbox() as cur:
-        cur.execute(
-            """
-            SELECT
-                n_live_tup, n_dead_tup, n_mod_since_analyze,
-                seq_scan, idx_scan, last_vacuum, last_autovacuum, last_analyze, last_autoanalyze
-            FROM pg_stat_user_tables
-            WHERE schemaname = %s AND relname = %s
-            """,
-            (schema_name, table_name),
-        )
-        row = cur.fetchone()
-        if not row:
-            raise DiagnosticToolError(
-                error_code=ErrorCode.OBJECT_NOT_FOUND,
-                message=f"Table {schema_name}.{table_name} not found.",
-                hint="Check table name spelling.",
-                next_action="Call list_user_tables first.",
-            )
-    return finalize_response({"table_stats": row}, detail=detail, config=db.config)
+        rel = resolve_table_relation(cur, table_name=norm_table, schema_name=norm_schema)
+        sec = fetch_table_size_and_health_section(cur, rel, config=db.config)
+    return finalize_response(sec, detail=detail, config=db.config)
 
 
-def fg_get_column_pg_stats(
+def fg_get_table_column_stats(
     db: DatabaseManager,
     *,
     table_name: str,
     schema_name: str = "public",
     detail: DetailLevel = "summary",
 ) -> dict[str, Any]:
+    norm_schema, norm_table = parse_qualified_table_name(table_name, schema_name)
     with db.readonly_sandbox() as cur:
-        cur.execute(
-            """
-            SELECT attname, null_frac, n_distinct, avg_width, correlation,
-                   most_common_vals::text AS mcv, most_common_freqs::text AS mcf
-            FROM pg_stats
-            WHERE schemaname = %s AND tablename = %s
-            ORDER BY attname
-            """,
-            (schema_name, table_name),
-        )
-        rows = cur.fetchall()
-    return finalize_response(
-        {"pg_stats": rows}, detail=detail, config=db.config, list_key="pg_stats"
-    )
+        rel = resolve_table_relation(cur, table_name=norm_table, schema_name=norm_schema)
+        sec = fetch_table_column_stats_section(cur, rel, detail=detail)
+    return finalize_response(sec, detail=detail, config=db.config, list_key="column_stats")
 
 
-def fg_query_pg_stat_statements(
-    db: DatabaseManager, *, limit: int = 20, detail: DetailLevel = "summary"
+# --- Decomposition of `get_query_context` target extraction (1 tool) ---
+
+
+def fg_parse_query_targets(
+    db: DatabaseManager,
+    *,
+    sql: str | None = None,
+    query_id: str | None = None,
+    mode: Literal["auto", "generic", "estimate", "analyze"] = "auto",
+    params: Sequence[Any] | None = None,
+    auto_sample: bool = False,
+    detail: DetailLevel = "summary",
 ) -> dict[str, Any]:
     with db.readonly_sandbox() as cur:
-        if not db.has_extension(cur, "pg_stat_statements"):
-            raise DiagnosticToolError(
-                error_code=ErrorCode.EXT_MISSING_PG_STAT_STATEMENTS,
-                message="pg_stat_statements is not installed.",
-                hint="Enable pg_stat_statements in postgresql.conf.",
-                next_action=(
-                    "Degrade in priority order: (1) user-provided SQL -> (2) auto_explain/slow logs "
-                    "-> (3) pg_stat_activity (snapshot only; requires pg_read_all_stats)."
-                ),
-            )
-        cur.execute(
-            """
-            SELECT queryid::text AS query_id, calls, total_exec_time, mean_exec_time,
-                   shared_blks_hit, shared_blks_read, query
-            FROM pg_stat_statements
-            WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-            ORDER BY total_exec_time DESC
-            LIMIT %s
-            """,
-            (max(1, min(limit, 100)),),
+        _, _, _, info = resolve_query_targets_on_cursor(
+            db,
+            cur,
+            sql=sql,
+            query_id=query_id,
+            mode=mode,
+            params=params,
+            auto_sample=auto_sample,
+            detail=detail,
         )
-        rows = cur.fetchall()
+    already_trunc = bool(info["sql_truncated"]) or bool(info["tables_capped"])
+    payload = {k: v for k, v in info.items() if k not in {"full_normalized_sql", "tables_capped"}}
     return finalize_response(
-        {"statements": rows}, detail=detail, config=db.config, list_key="statements"
+        payload,
+        detail=detail,
+        config=db.config,
+        list_key="target_tables",
+        already_truncated=already_trunc,
     )
 
 
-def fg_raw_explain_json(
+# --- Decomposition of `compare_queries` (2 tools) ---
+
+
+def fg_check_query_equivalence(
+    db: DatabaseManager,
+    *,
+    original_sql: str,
+    rewritten_sql: str,
+    params: Sequence[Any] | None = None,
+    float_rel_tol: float = DEFAULT_FLOAT_REL_TOL,
+    float_abs_tol: float = DEFAULT_FLOAT_ABS_TOL,
+    detail: DetailLevel = "summary",
+) -> dict[str, Any]:
+    orig_analyzed = analyze_sql(original_sql)
+    rew_analyzed = analyze_sql(rewritten_sql)
+    ensure_read_only_select(orig_analyzed, "check_query_equivalence")
+    ensure_read_only_select(rew_analyzed, "check_query_equivalence")
+
+    orig_bound, orig_params = bind_positional_params(
+        orig_analyzed.normalized_sql, orig_analyzed.placeholders, params
+    )
+    rew_bound, rew_params = bind_positional_params(
+        rew_analyzed.normalized_sql, rew_analyzed.placeholders, params
+    )
+
+    with db.readonly_sandbox(repeatable_read=True) as cur:
+        eq_sec = compute_equivalence_on_cursor(
+            cur,
+            orig_bound=orig_bound,
+            orig_params=orig_params,
+            rew_bound=rew_bound,
+            rew_params=rew_params,
+            float_rel_tol=float_rel_tol,
+            float_abs_tol=float_abs_tol,
+        )
+    return finalize_response(eq_sec, detail=detail, config=db.config)
+
+
+def fg_compare_query_plans(
+    db: DatabaseManager,
+    *,
+    original_sql: str,
+    rewritten_sql: str,
+    params: Sequence[Any] | None = None,
+    detail: DetailLevel = "summary",
+    run_warmup: bool = True,
+) -> dict[str, Any]:
+    orig_analyzed = analyze_sql(original_sql)
+    rew_analyzed = analyze_sql(rewritten_sql)
+    ensure_read_only_select(orig_analyzed, "compare_query_plans")
+    ensure_read_only_select(rew_analyzed, "compare_query_plans")
+
+    orig_bound, orig_params = bind_positional_params(
+        orig_analyzed.normalized_sql, orig_analyzed.placeholders, params
+    )
+    rew_bound, rew_params = bind_positional_params(
+        rew_analyzed.normalized_sql, rew_analyzed.placeholders, params
+    )
+
+    with db.readonly_sandbox(repeatable_read=True) as cur:
+        plans_sec, sql_trunc = compute_plans_delta_on_cursor(
+            db,
+            cur,
+            orig_normalized_sql=orig_analyzed.normalized_sql,
+            orig_bound=orig_bound,
+            orig_params=orig_params,
+            rew_normalized_sql=rew_analyzed.normalized_sql,
+            rew_bound=rew_bound,
+            rew_params=rew_params,
+            detail=detail,
+            run_warmup=run_warmup,
+        )
+    return finalize_response(
+        plans_sec,
+        detail=detail,
+        config=db.config,
+        already_truncated=sql_trunc,
+    )
+
+
+# --- Atomic tools shared 1:1 with Profile A (3 tools) ---
+
+
+def fg_find_slow_queries(
+    db: DatabaseManager,
+    *,
+    sort_by: SlowQuerySortBy = "total_time",
+    page_size: int = 10,
+    cursor: str | None = None,
+    min_calls: int = 1,
+    include_system: bool = False,
+    detail: DetailLevel = "summary",
+) -> dict[str, Any]:
+    return run_find_slow_queries(
+        db,
+        sort_by=sort_by,
+        page_size=page_size,
+        cursor=cursor,
+        min_calls=min_calls,
+        include_system=include_system,
+        detail=detail,
+    )
+
+
+def fg_explain_query(
+    db: DatabaseManager,
+    *,
+    sql: str | None = None,
+    query_id: str | None = None,
+    mode: ExplainMode = "estimate",
+    params: Sequence[Any] | None = None,
+    auto_sample: bool = False,
+    detail: DetailLevel = "summary",
+) -> dict[str, Any]:
+    return run_explain_query(
+        db,
+        sql=sql,
+        query_id=query_id,
+        mode=mode,
+        params=params,
+        auto_sample=auto_sample,
+        detail=detail,
+    )
+
+
+def fg_simulate_indexes(
     db: DatabaseManager,
     *,
     sql: str,
-    analyze: bool = False,
-    generic_plan: bool = False,
+    index_ddls: Sequence[str],
+    params: Sequence[Any] | None = None,
     detail: DetailLevel = "summary",
 ) -> dict[str, Any]:
-    analyzed = analyze_sql(sql)
-    ensure_explainable(analyzed)
-    with db.readonly_sandbox() as cur:
-        if generic_plan:
-            opts = "GENERIC_PLAN, BUFFERS, FORMAT JSON"
-        elif analyze:
-            opts = "ANALYZE, BUFFERS, FORMAT JSON"
-        else:
-            opts = "COSTS, BUFFERS, FORMAT JSON"
-        cur.execute(f"EXPLAIN ({opts}) {analyzed.normalized_sql}")
-        row = cur.fetchone()
-    return finalize_response(
-        {"explain_json": row["QUERY PLAN"] if row else None},
+    return run_simulate_indexes(
+        db,
+        sql=sql,
+        index_ddls=index_ddls,
+        params=params,
         detail=detail,
-        config=db.config,
-    )
-
-
-def fg_hypopg_explain(
-    db: DatabaseManager,
-    *,
-    sql: str,
-    index_ddl: str,
-    detail: DetailLevel = "summary",
-) -> dict[str, Any]:
-    analyzed = analyze_sql(sql)
-    ensure_explainable(analyzed)
-    clean_ddl = validate_index_ddl(index_ddl)
-    with db.readonly_sandbox() as cur:
-        if not db.has_extension(cur, "hypopg"):
-            raise DiagnosticToolError(
-                error_code=ErrorCode.EXT_MISSING_HYPOPG,
-                message="hypopg extension not installed.",
-                hint="Install hypopg.",
-                next_action="Evaluate index selectivity manually.",
-            )
-        cur.execute("SELECT hypopg_reset()")
-        try:
-            cur.execute("SELECT * FROM hypopg_create_index(%s)", (clean_ddl,))
-            created = cur.fetchall()
-            cur.execute(f"EXPLAIN (COSTS, FORMAT JSON) {analyzed.normalized_sql}")
-            plan_row = cur.fetchone()
-        finally:
-            cur.execute("SELECT hypopg_reset()")
-    return finalize_response(
-        {
-            "created_hypothetical": created,
-            "explain_json": plan_row["QUERY PLAN"] if plan_row else None,
-        },
-        detail=detail,
-        config=db.config,
     )

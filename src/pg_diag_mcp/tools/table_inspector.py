@@ -1,4 +1,4 @@
-"""Tool 5: `inspect_table` — merges schema, indexes, sizes, bloat, and column stats."""
+"""Tool 5: `inspect_table` — merges schema, indexes, sizes, pgstattuple bloat, and column stats."""
 
 from __future__ import annotations
 
@@ -7,19 +7,145 @@ from typing import Any
 import psycopg
 
 from pg_diag_mcp.budget import finalize_response
-from pg_diag_mcp.config import DetailLevel
+from pg_diag_mcp.config import DetailLevel, ServerConfig
 from pg_diag_mcp.db import DatabaseManager
-from pg_diag_mcp.errors import DiagnosticToolError, ErrorCode
+from pg_diag_mcp.errors import DiagnosticToolError, ErrorCode, map_pg_exception
+
+MOD_SINCE_ANALYZE_MIN_ROWS = 100
+MOD_SINCE_ANALYZE_PCT_THRESHOLD = 20.0
+RELTUPLES_DIFF_MIN_ROWS = 100
+RELTUPLES_DIFF_PCT_THRESHOLD = 25.0
 
 
-def inspect_single_table_with_cursor(
+def assess_stats_freshness(
+    *,
+    has_pg_stats: bool,
+    planner_relpages: int,
+    planner_est_rows: int,
+    n_live_tup: int,
+    n_dead_tup: int,
+    n_mod_since_analyze: int,
+) -> dict[str, Any]:
+    """Evaluate statistics freshness WITHOUT relying on `last_analyze` / `last_autoanalyze`.
+
+    Why `last_analyze` is ignored:
+    Statistics imported via PostgreSQL 18 `pg_restore_relation_stats` / `pg_restore_attribute_stats`
+    (and databases cloned via `CREATE DATABASE ... TEMPLATE`) always have `last_analyze = NULL`.
+    Instead, staleness is determined from three objective signals:
+      1. Presence of rows in `pg_statistic` (exposed via `pg_stats`).
+      2. Ratio of `n_mod_since_analyze` to table row scale.
+      3. Divergence between `pg_class.reltuples` and `pg_stat_user_tables.n_live_tup`
+         (when `pgstat` has observed activity on this database).
+    """
+    est_nonneg = max(0, int(planner_est_rows))
+    row_scale = max(int(n_live_tup), est_nonneg, 1)
+    mod_ratio_pct = (
+        round((int(n_mod_since_analyze) * 100.0) / row_scale, 2)
+        if (n_live_tup > 0 or est_nonneg > 0 or n_mod_since_analyze > 0)
+        else 0.0
+    )
+
+    signals: list[str] = []
+    table_non_empty = planner_relpages > 0 or est_nonneg > 0 or n_live_tup > 0
+    if table_non_empty and not has_pg_stats:
+        signals.append("missing_pg_stats")
+
+    if (
+        n_mod_since_analyze >= MOD_SINCE_ANALYZE_MIN_ROWS
+        and mod_ratio_pct >= MOD_SINCE_ANALYZE_PCT_THRESHOLD
+    ):
+        signals.append("high_mod_since_analyze_ratio")
+
+    # On an untouched cloned DB, pgstat counters (n_live_tup, n_dead_tup, n_mod_since_analyze)
+    # all start at 0 while reltuples holds the imported count — that is NOT staleness.
+    pgstat_has_observations = n_live_tup > 0 or n_dead_tup > 0 or n_mod_since_analyze > 0
+    reltuples_diff_pct: float | None = None
+    if pgstat_has_observations:
+        denom = max(est_nonneg, n_live_tup, 1)
+        reltuples_diff_pct = round((abs(est_nonneg - n_live_tup) * 100.0) / denom, 2)
+        if (
+            max(est_nonneg, n_live_tup) >= RELTUPLES_DIFF_MIN_ROWS
+            and reltuples_diff_pct >= RELTUPLES_DIFF_PCT_THRESHOLD
+        ):
+            signals.append("reltuples_live_tup_divergence")
+
+    return {
+        "has_pg_stats": has_pg_stats,
+        "mod_since_analyze_pct": mod_ratio_pct,
+        "reltuples_vs_live_tup_pct_diff": reltuples_diff_pct,
+        "stats_potentially_stale": len(signals) > 0,
+        "stale_stats_signals": signals,
+    }
+
+
+def probe_pgstattuple_approx(
+    cur: psycopg.Cursor[dict[str, Any]],
+    *,
+    relid: int,
+    relkind: str = "r",
+    has_pgstattuple: bool = True,
+    config: ServerConfig | None = None,
+) -> dict[str, Any]:
+    """Measure counter-independent dead-tuple bloat via `pgstattuple_approx` inside a SAVEPOINT.
+
+    Bound by the session's `statement_timeout`: if `pgstattuple_approx` times out or hits a
+    permission error, rolls back ONLY to `_sp_pgstattuple` and returns a structured error
+    dict without aborting the outer read-only diagnostic transaction or failing the whole tool.
+    """
+    if not has_pgstattuple:
+        return {"available": False, "reason": "pgstattuple_extension_not_installed"}
+    if relkind not in {"r", "m"}:
+        return {"available": False, "reason": f"unsupported_relkind_{relkind}"}
+
+    cur.execute("SAVEPOINT _sp_pgstattuple")
+    try:
+        cur.execute(
+            """
+            SELECT
+                round(approx_tuple_percent::numeric, 2) AS approx_live_tuple_pct,
+                round(dead_tuple_percent::numeric, 2) AS dead_tuple_pct,
+                dead_tuple_count,
+                dead_tuple_len,
+                round(approx_free_percent::numeric, 2) AS approx_free_space_pct,
+                round(scanned_percent::numeric, 2) AS scanned_pct
+            FROM pgstattuple_approx(%s::oid::regclass)
+            """,
+            (relid,),
+        )
+        row = cur.fetchone() or {}
+        cur.execute("RELEASE SAVEPOINT _sp_pgstattuple")
+        return {
+            "ok": True,
+            "dead_tuple_pct": float(row.get("dead_tuple_pct") or 0.0),
+            "dead_tuple_count": int(row.get("dead_tuple_count") or 0),
+            "dead_tuple_bytes": int(row.get("dead_tuple_len") or 0),
+            "approx_live_tuple_pct": float(row.get("approx_live_tuple_pct") or 0.0),
+            "approx_free_space_pct": float(row.get("approx_free_space_pct") or 0.0),
+            "scanned_pct": float(row.get("scanned_pct") or 0.0),
+        }
+    except psycopg.Error as exc:
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT _sp_pgstattuple")
+            cur.execute("RELEASE SAVEPOINT _sp_pgstattuple")
+        except psycopg.Error:
+            pass
+        return map_pg_exception(exc, config).to_dict(config)
+
+
+def parse_qualified_table_name(table_name: str, schema_name: str = "public") -> tuple[str, str]:
+    raw_name = table_name.strip()
+    if "." in raw_name and schema_name == "public":
+        parts = raw_name.split(".", 1)
+        return parts[0].strip('"'), parts[1].strip('"')
+    return schema_name.strip('"'), raw_name.strip('"')
+
+
+def resolve_table_relation(
     cur: psycopg.Cursor[dict[str, Any]],
     *,
     table_name: str,
     schema_name: str = "public",
-    detail: DetailLevel = "summary",
 ) -> dict[str, Any]:
-    """Internal reusable helper so both `inspect_table` and `get_query_context` share logic."""
     cur.execute(
         """
         SELECT
@@ -49,10 +175,22 @@ def inspect_single_table_with_cursor(
             hint="Check the schema name (default 'public') and exact lowercase table name.",
             next_action="Call db_overview to inspect existing user tables in the database.",
         )
+    return rel
 
-    relid = rel["relid"]
 
-    # 1. Columns (name, exact SQL type, nullability, default)
+def _table_header(rel: dict[str, Any]) -> dict[str, Any]:
+    s_name = str(rel["schema_name"])
+    t_name = str(rel["table_name"])
+    return {
+        "table": f"{s_name}.{t_name}" if s_name != "public" else t_name,
+        "schema": s_name,
+    }
+
+
+def fetch_table_schema_section(
+    cur: psycopg.Cursor[dict[str, Any]],
+    rel: dict[str, Any],
+) -> dict[str, Any]:
     cur.execute(
         """
         SELECT
@@ -68,7 +206,7 @@ def inspect_single_table_with_cursor(
           AND NOT a.attisdropped
         ORDER BY a.attnum
         """,
-        (relid,),
+        (rel["relid"],),
     )
     columns = [
         {
@@ -79,8 +217,15 @@ def inspect_single_table_with_cursor(
         }
         for r in cur.fetchall()
     ]
+    return {**_table_header(rel), "columns": columns}
 
-    # 2. Indexes + usage metrics (`pg_index` + `pg_am` + `pg_stat_user_indexes`)
+
+def fetch_table_indexes_section(
+    cur: psycopg.Cursor[dict[str, Any]],
+    rel: dict[str, Any],
+    *,
+    detail: DetailLevel = "summary",
+) -> dict[str, Any]:
     cur.execute(
         """
         SELECT
@@ -102,7 +247,7 @@ def inspect_single_table_with_cursor(
         WHERE ix.indrelid = %s
         ORDER BY ix.indisprimary DESC, pg_relation_size(ic.oid) DESC, ic.relname ASC
         """,
-        (relid,),
+        (rel["relid"],),
     )
     indexes = [
         {
@@ -125,8 +270,20 @@ def inspect_single_table_with_cursor(
         }
         for r in cur.fetchall()
     ]
+    return {**_table_header(rel), "indexes": indexes}
 
-    # 3. Tuple health, bloat indicators, and vacuum/analyze freshness
+
+def fetch_table_size_and_health_section(
+    cur: psycopg.Cursor[dict[str, Any]],
+    rel: dict[str, Any],
+    *,
+    config: ServerConfig | None = None,
+) -> dict[str, Any]:
+    schema_name = str(rel["schema_name"])
+    table_name = str(rel["table_name"])
+    relid = int(rel["relid"])
+    relkind = str(rel.get("relkind") or "r")
+
     cur.execute(
         """
         SELECT
@@ -152,28 +309,84 @@ def inspect_single_table_with_cursor(
     mod_since_analyze = int(st.get("n_mod_since_analyze") or 0)
     total_tup = live_tup + dead_tup
     dead_ratio_pct = round((dead_tup * 100.0) / total_tup, 2) if total_tup > 0 else 0.0
-    mod_ratio_pct = (
-        round((mod_since_analyze * 100.0) / max(1, live_tup), 2) if live_tup > 0 else 0.0
-    )
 
-    # Estimate expected heap pages vs actual relpages as a factual bloat indicator
     cur.execute(
         """
-        SELECT COALESCE(sum(avg_width), 64)::int AS est_row_data_bytes
+        SELECT
+            count(*)::int AS stat_col_count,
+            COALESCE(sum(avg_width), 64)::int AS est_row_data_bytes
         FROM pg_stats
         WHERE schemaname = %s AND tablename = %s
         """,
         (schema_name, table_name),
     )
-    width_row = cur.fetchone() or {"est_row_data_bytes": 64}
-    est_tuple_bytes = (
-        int(width_row["est_row_data_bytes"] or 64) + 28
-    )  # 24B tuple header + 4B itemId
+    width_row = cur.fetchone() or {}
+    has_pg_stats = int(width_row.get("stat_col_count") or 0) > 0
+    est_tuple_bytes = int(width_row.get("est_row_data_bytes") or 64) + 28
     actual_pages = int(rel["planner_relpages"])
-    est_min_pages = max(1, int((max(live_tup, 1) * est_tuple_bytes) / 8100)) if live_tup > 0 else 1
+    planner_est_rows = int(rel["planner_est_rows"])
+    row_ref = max(live_tup, max(0, planner_est_rows), 1)
+    est_min_pages = max(1, int((row_ref * est_tuple_bytes) / 8100)) if row_ref > 1 else 1
     page_bloat_ratio = round(actual_pages / est_min_pages, 2) if actual_pages > 10 else 1.0
 
-    # 4. Column statistics (`pg_stats`)
+    freshness = assess_stats_freshness(
+        has_pg_stats=has_pg_stats,
+        planner_relpages=actual_pages,
+        planner_est_rows=planner_est_rows,
+        n_live_tup=live_tup,
+        n_dead_tup=dead_tup,
+        n_mod_since_analyze=mod_since_analyze,
+    )
+
+    has_pgstattuple = DatabaseManager.has_extension(cur, "pgstattuple")
+    pgstattuple_info = probe_pgstattuple_approx(
+        cur,
+        relid=relid,
+        relkind=relkind,
+        has_pgstattuple=has_pgstattuple,
+        config=config,
+    )
+
+    last_vac = st.get("last_vacuum") or st.get("last_autovacuum")
+    last_ana = st.get("last_analyze") or st.get("last_autoanalyze")
+
+    return {
+        **_table_header(rel),
+        "size": {
+            "total_size": rel["total_size"],
+            "heap_size": rel["heap_size"],
+            "indexes_size": rel["indexes_size"],
+            "planner_relpages": actual_pages,
+            "est_page_density_ratio": page_bloat_ratio,
+        },
+        "tuple_and_stats_health": {
+            "planner_est_rows": planner_est_rows,
+            "n_live_tup": live_tup,
+            "n_dead_tup": dead_tup,
+            "dead_tuple_pct": dead_ratio_pct,
+            "pgstattuple_approx": pgstattuple_info,
+            "n_mod_since_analyze": mod_since_analyze,
+            "mod_since_analyze_pct": freshness["mod_since_analyze_pct"],
+            "reltuples_vs_live_tup_pct_diff": freshness["reltuples_vs_live_tup_pct_diff"],
+            "has_pg_stats": freshness["has_pg_stats"],
+            "stats_potentially_stale": freshness["stats_potentially_stale"],
+            "stale_stats_signals": freshness["stale_stats_signals"],
+            "seq_scan": int(st.get("seq_scan") or 0),
+            "idx_scan": int(st.get("idx_scan") or 0),
+            "last_vacuum_at": last_vac.isoformat() if last_vac else None,
+            "last_analyze_at": last_ana.isoformat() if last_ana else None,
+        },
+    }
+
+
+def fetch_table_column_stats_section(
+    cur: psycopg.Cursor[dict[str, Any]],
+    rel: dict[str, Any],
+    *,
+    detail: DetailLevel = "summary",
+) -> dict[str, Any]:
+    schema_name = str(rel["schema_name"])
+    table_name = str(rel["table_name"])
     stats_limit = 50 if detail == "full" else 16
     cur.execute(
         """
@@ -208,36 +421,28 @@ def inspect_single_table_with_cursor(
         elif r.get("mcv_text"):
             stat_item["top_vals_preview"] = str(r["mcv_text"])[:90]
         col_stats.append(stat_item)
+    return {**_table_header(rel), "column_stats": col_stats}
 
-    last_vac = st.get("last_vacuum") or st.get("last_autovacuum")
-    last_ana = st.get("last_analyze") or st.get("last_autoanalyze")
 
+def inspect_single_table_with_cursor(
+    cur: psycopg.Cursor[dict[str, Any]],
+    *,
+    table_name: str,
+    schema_name: str = "public",
+    detail: DetailLevel = "summary",
+    config: ServerConfig | None = None,
+) -> dict[str, Any]:
+    """Composite single-table inspection equal to the exact union of its 4 fine-grained sections."""
+    rel = resolve_table_relation(cur, table_name=table_name, schema_name=schema_name)
+    size_health = fetch_table_size_and_health_section(cur, rel, config=config)
+    schema_sec = fetch_table_schema_section(cur, rel)
+    indexes_sec = fetch_table_indexes_section(cur, rel, detail=detail)
+    col_stats_sec = fetch_table_column_stats_section(cur, rel, detail=detail)
     return {
-        "table": f"{schema_name}.{table_name}" if schema_name != "public" else table_name,
-        "schema": schema_name,
-        "size": {
-            "total_size": rel["total_size"],
-            "heap_size": rel["heap_size"],
-            "indexes_size": rel["indexes_size"],
-            "planner_relpages": actual_pages,
-            "est_page_density_ratio": page_bloat_ratio,
-        },
-        "tuple_and_stats_health": {
-            "planner_est_rows": int(rel["planner_est_rows"]),
-            "n_live_tup": live_tup,
-            "n_dead_tup": dead_tup,
-            "dead_tuple_pct": dead_ratio_pct,
-            "n_mod_since_analyze": mod_since_analyze,
-            "mod_since_analyze_pct": mod_ratio_pct,
-            "seq_scan": int(st.get("seq_scan") or 0),
-            "idx_scan": int(st.get("idx_scan") or 0),
-            "last_vacuum_at": last_vac.isoformat() if last_vac else None,
-            "last_analyze_at": last_ana.isoformat() if last_ana else None,
-            "has_pg_stats": len(col_stats) > 0,
-        },
-        "columns": columns,
-        "indexes": indexes,
-        "column_stats": col_stats,
+        **size_health,
+        "columns": schema_sec["columns"],
+        "indexes": indexes_sec["indexes"],
+        "column_stats": col_stats_sec["column_stats"],
     }
 
 
@@ -248,19 +453,13 @@ def run_inspect_table(
     schema_name: str = "public",
     detail: DetailLevel = "summary",
 ) -> dict[str, Any]:
-    raw_name = table_name.strip()
-    if "." in raw_name and schema_name == "public":
-        parts = raw_name.split(".", 1)
-        schema_name, raw_name = parts[0].strip('"'), parts[1].strip('"')
-    else:
-        raw_name = raw_name.strip('"')
-        schema_name = schema_name.strip('"')
-
+    norm_schema, norm_table = parse_qualified_table_name(table_name, schema_name)
     with db.readonly_sandbox() as cur:
         info = inspect_single_table_with_cursor(
             cur,
-            table_name=raw_name,
-            schema_name=schema_name,
+            table_name=norm_table,
+            schema_name=norm_schema,
             detail=detail,
+            config=db.config,
         )
     return finalize_response(info, detail=detail, config=db.config)

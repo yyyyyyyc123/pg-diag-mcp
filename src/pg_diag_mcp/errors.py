@@ -68,20 +68,12 @@ def map_pg_exception(exc: BaseException, config: ServerConfig | None = None) -> 
     if isinstance(exc, DiagnosticToolError):
         return exc
 
-    if isinstance(exc, psycopg.OperationalError):
-        return DiagnosticToolError(
-            error_code=ErrorCode.DB_CONNECTION_ERROR,
-            message=f"Database connection failed: {exc}",
-            hint="Verify that PostgreSQL is running and PG_DIAG_DSN points to an accessible database.",
-            next_action="Stop retrying blind SQL queries; check db_overview once connectivity is restored.",
-        )
-
     if isinstance(exc, psycopg.Error):
         sqlstate = getattr(exc, "sqlstate", None) or ""
         diag = getattr(exc, "diag", None)
         primary = getattr(diag, "message_primary", None) or str(exc).strip()
 
-        if sqlstate == "57014":
+        if sqlstate == "57014" or isinstance(exc, psycopg.errors.QueryCanceled):
             timeout_ms = config.statement_timeout_ms if config else 10_000
             return DiagnosticToolError(
                 error_code=ErrorCode.STATEMENT_TIMEOUT,
@@ -96,7 +88,7 @@ def map_pg_exception(exc: BaseException, config: ServerConfig | None = None) -> 
                 ),
             )
 
-        if sqlstate == "55P03":
+        if sqlstate == "55P03" or isinstance(exc, psycopg.errors.LockNotAvailable):
             return DiagnosticToolError(
                 error_code=ErrorCode.LOCK_TIMEOUT,
                 message=f"Could not acquire relation lock within lock_timeout: {primary}",
@@ -104,21 +96,23 @@ def map_pg_exception(exc: BaseException, config: ServerConfig | None = None) -> 
                 next_action="Inspect catalog metadata via db_overview or retry after lock contention clears.",
             )
 
-        if sqlstate in {"42501", "25006"}:
+        if sqlstate in {"42501", "25006"} or isinstance(
+            exc, (psycopg.errors.InsufficientPrivilege, psycopg.errors.ReadOnlySqlTransaction)
+        ):
             return DiagnosticToolError(
                 error_code=ErrorCode.DB_PERMISSION_DENIED,
                 message=f"Read-only safety boundary blocked operation: {primary}",
                 hint=(
-                    "The MCP server connects via a strictly read-only role and never executes DDL, "
-                    "DML mutations, VACUUM, or ANALYZE."
+                    "The MCP server runs in a read-only transaction under a strictly read-only role "
+                    "and never executes DDL, DML mutations, VACUUM, or ANALYZE."
                 ),
                 next_action=(
-                    "Use simulate_indexes to test candidate indexes virtually, compare_queries to "
-                    "validate SELECT rewrites, and include any DDL/maintenance SQL in your final JSON answer."
+                    "Submit remediation statements via submit_diagnosis (after verifying candidate "
+                    "indexes with simulate_indexes or SELECT rewrites with compare_queries)."
                 ),
             )
 
-        if sqlstate == "42P01":
+        if sqlstate == "42P01" or isinstance(exc, psycopg.errors.UndefinedTable):
             return DiagnosticToolError(
                 error_code=ErrorCode.OBJECT_NOT_FOUND,
                 message=f"Referenced table or relation does not exist: {primary}",
@@ -126,12 +120,22 @@ def map_pg_exception(exc: BaseException, config: ServerConfig | None = None) -> 
                 next_action="Call db_overview to list existing tables in the database.",
             )
 
-        if sqlstate == "42601":
+        if sqlstate == "42601" or isinstance(exc, psycopg.errors.SyntaxError):
             return DiagnosticToolError(
                 error_code=ErrorCode.SQL_SYNTAX_ERROR,
                 message=f"PostgreSQL syntax error: {primary}",
-                hint="Verify PostgreSQL 17 syntax, quoting, and parameter types.",
+                hint="Verify PostgreSQL 18 syntax, quoting, and parameter types.",
                 next_action="Fix the SQL syntax error before calling explain_query or compare_queries again.",
+            )
+
+        if isinstance(exc, psycopg.OperationalError) and (
+            not sqlstate or sqlstate.startswith("08")
+        ):
+            return DiagnosticToolError(
+                error_code=ErrorCode.DB_CONNECTION_ERROR,
+                message=f"Database connection failed: {exc}",
+                hint="Verify that PostgreSQL is running and PG_DIAG_DSN points to an accessible database.",
+                next_action="Stop retrying blind SQL queries; check db_overview once connectivity is restored.",
             )
 
         return DiagnosticToolError(

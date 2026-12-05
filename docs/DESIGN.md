@@ -67,19 +67,19 @@ Every single `(model, ablation_profile, scenario, trial_id)` run follows an isol
    - Rejects empty inputs, syntax errors, multi-statement strings (`len(statements) != 1`), DDL/maintenance statements (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `VACUUM`, `ANALYZE`, `SET`, `COPY`), and side-effect/admin functions (`nextval`, `setval`, `pg_sleep`, `pg_terminate_backend`, `pg_read_file`, `lo_import`, etc.).
    - Recursively walks CTE subtrees to catch **writable CTEs** (`WITH d AS (DELETE ...) SELECT * FROM d`), classifying them as `WRITE_DML` rather than `READ`.
    - Pure `READ` queries always run inside `BEGIN READ ONLY` + `SET LOCAL statement_timeout` + `SET LOCAL lock_timeout` + unconditional `ROLLBACK`.
-   - `EXPLAIN ANALYZE` on `WRITE_DML` is **disabled by default** (`WRITE_ANALYZE_DISABLED`); write DML defaults to planner-only `mode='estimate'` or `mode='generic'`.
+   - `EXPLAIN ANALYZE` on `WRITE_DML` is **disabled by default** (`WRITE_ANALYZE_DISABLED`); write DML defaults to planner-only `mode='estimate'` or `mode='generic'`. Enabling `allow_write_analyze=True` for write-DML rollback analysis requires connecting with a dedicated writable sandbox role (since `mcp_readonly` lacks DML privileges at Layer 1). Any SQLSTATE `25006` (`read_only_sql_transaction`) or `42501` (`insufficient_privilege`) error instructs the agent via `next_action` to submit remediation statements through `submit_diagnosis`.
 
 ### 3.2 The 7 Diagnostic MCP Tools (Profiles A / B / C)
 
 | # | Tool | Responsibility | Key Constraints |
 |---|---|---|---|
-| 1 | `db_overview` | PG version, extension readiness, key planner/vacuum GUCs, DB size, top tables, factual dead-tuple/stale-stats anomalies | Summary vs full budget |
+| 1 | `db_overview` | PG version, extension readiness, key planner/vacuum GUCs, DB size, top tables (with selective `pgstattuple_approx` bloat on top-`N` largest or dead-tuple tables), 3-signal stale-stats anomalies | Recursive character budget; `overview_bloat_top_n` default `5` |
 | 2 | `find_slow_queries` | Paginated `pg_stat_statements` reader sorted by `total_time`, `mean_time`, `shared_blks_read`, or `total_buffers` | Stable stringified `query_id`, opaque `cursor` / `next_cursor` |
 | 3 | `get_query_context` | Resolves `sql` or `query_id`, extracts referenced base tables via `sqlglot` (excluding CTE aliases), bundles distilled plan + all referenced tables' schemas/indexes/stats | Strictly factual context bundle; zero hardcoded diagnoses |
 | 4 | `explain_query` | Distilled `EXPLAIN` (`generic`, `estimate`, `analyze`) with exclusive (`self`) buffers/time, hot nodes, seq scans, row-estimation mismatches, spills, and deterministic `auto_sample` | Never dumps raw PG JSON; PG < 16 `generic` returns structured error |
-| 5 | `inspect_table` | Merges columns, exact types, index definitions + `idx_scan`, heap/index sizes, dead-tuple bloat density, vacuum/analyze timestamps, and `pg_stats` | `detail="full"` includes MCVs & frequencies |
+| 5 | `inspect_table` | Merges columns, exact types, index definitions + `idx_scan`, heap/index sizes, `pgstattuple_approx` dead-tuple bloat, 3-signal stale-stats indicators, and `pg_stats` | `detail="full"` includes MCVs & frequencies; `SAVEPOINT` isolates bloat timeout |
 | 6 | `simulate_indexes` | Virtual index what-if testing via `hypopg` (`CREATE [UNIQUE] INDEX` validated by `sqlglot`, passed as parameter to `hypopg_create_index(%s)`) | **Same DB connection** guaranteed for create + `EXPLAIN` + `hypopg_reset()`; **max 3 indexes**; reports estimated index bytes |
-| 7 | `compare_queries` | Runs `original_sql` and `rewritten_sql` inside one `REPEATABLE READ READ ONLY` transaction to verify multiset equivalence (with float tolerance) and `BUFFERS` reduction | Single `SELECT` only |
+| 7 | `compare_queries` | Runs `original_sql` and `rewritten_sql` inside one `REPEATABLE READ READ ONLY` transaction to verify multiset equivalence (`numeric` value equality + float tolerance) and `BUFFERS` reduction | `shared_buffers` primary metric; `wall_time_speedup_x` warmed & marked `wall_time_indicative_only: true` |
 
 ### 3.3 Deterministic `auto_sample` Algorithm in `explain_query`
 Queries captured in `pg_stat_statements` contain `$1, $2, ...` positional placeholders. Generic plans (`EXPLAIN (GENERIC_PLAN)`) assume average selectivity and can hide **parameter skew** (where a hot value causes a Seq Scan while a rare value uses an Index Scan, or vice versa). Random sampling from tables breaks reproducibility.
@@ -130,6 +130,19 @@ When `pg_stat_statements` is unavailable or disabled (`EXT_MISSING_PG_STAT_STATE
   ```
   When `fix_type == "index"`, `statements` accepts **at most 3 `CREATE INDEX` statements**.
 
+### 3.6 Bloat Measurement (`pgstattuple_approx`) & `last_analyze`-Independent Stale-Stats Signals
+- **Counter-Independent Bloat (`pgstattuple_approx`)**:
+  - Cloned databases start with zeroed `pgstat` counters unless setup modifies tuples, so relying solely on `pg_stat_user_tables.n_dead_tup` can miss physical bloat or under-report page-level free/dead space.
+  - `inspect_table` invokes `pgstattuple_approx(relid)` (authorized via `GRANT pg_stat_scan_tables TO mcp_readonly`) to report measured `dead_tuple_pct`, `dead_tuple_bytes`, and `approx_free_space_pct`.
+  - To avoid scanning hundreds of tables on large schemas, `db_overview` runs `pgstattuple_approx` **only on the top `N` largest tables (`overview_bloat_top_n`, default `5`) or tables where `n_dead_tup > 0`**.
+  - Every `pgstattuple_approx` call executes inside a `SAVEPOINT` bounded by `statement_timeout`: if a scan times out (`57014`), only the savepoint rolls back and the field returns a structured error object without failing the overall `inspect_table` or `db_overview` call.
+- **Why Stale-Statistics Detection Never Uses `last_analyze`**:
+  - Planner statistics restored via `pg_restore_relation_stats` / `pg_restore_attribute_stats` write directly to `pg_class` and `pg_statistic` and **never populate `pg_stat_user_tables.last_analyze` or `last_autoanalyze`**—leaving `last_analyze = NULL` on every table even when statistics are completely fresh.
+  - Consequently, `db_overview` and `inspect_table` evaluate statistics staleness strictly from three timestamp-independent signals:
+    1. Whether `pg_statistic` (`pg_stats`) contains rows for a non-empty table (`missing_pg_stats`).
+    2. Ratio of `n_mod_since_analyze` to table row scale (`high_mod_since_analyze_ratio`).
+    3. Divergence between `pg_class.reltuples` and `pg_stat_user_tables.n_live_tup` once `pgstat` has recorded activity on the database (`reltuples_live_tup_divergence`).
+
 ---
 
 ## 4. M2: Fault-Injected Scenarios & Objective Automated Grader
@@ -150,13 +163,14 @@ All grading runs on a clean clone of `bench_template` (+ scenario fault state):
      - Executes index creation on the cloned DB, measures post-fix `BUFFERS`, and records **`added_index_bytes`** (`SUM(pg_relation_size(index_oid))`) as an explicit cost/efficiency metric.
      - **Never runs `ANALYZE` after index creation.** Doing so would (a) reintroduce reservoir-sampling nondeterminism, and (b) silently repair stale statistics, so in a `stale_or_missing_statistics` scenario *any* index suggestion would be falsely graded as a pass.
      - Because `CREATE INDEX` itself overwrites the heap's `pg_class.reltuples` / `relpages`, the grader **re-imports the scenario's reference statistics** (`pg_restore_relation_stats` / `pg_restore_attribute_stats`) immediately after the index DDL and before measurement.
-     - Expression indexes need expression statistics that only `ANALYZE` produces. If a scenario lists an expression index as an acceptable fix, its reference stats file must pre-include stats for that index expression (exported on the reference machine); otherwise the planner falls back to default selectivity.
+     - Expression indexes need expression statistics that only `ANALYZE` produces. If a scenario lists an expression index as an acceptable fix, its reference stats file pre-includes stats for that index expression (exported on the reference machine). Because the model's chosen index name is arbitrary, the grader normalizes index expressions via `sqlglot` (`normalize=True`), matches reference expression-index statistics by `(schemaname, table_name, canonical_expression_list)` rather than index name, and restores them under the **actual index name created by the model**. When a submitted expression index has no matching pre-exported entry in the scenario's reference stats, the run is marked **`ungradable_expression_index`** and reported separately rather than scored directly as a failure.
    - **`rewrite`**:
      - **Grader SQL Safety**: The submitted rewritten query is validated by the exact same `sqlglot` guard (`len(statements) == 1`, `StatementKind.READ`, no side-effect functions) and executed strictly inside a **`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY`** transaction with `statement_timeout`.
-     - **Multiset + Floating-Point Tolerance Equivalence**:
+     - **Multiset + Numeric Value + Floating-Point Tolerance Equivalence**:
        - Column counts must match.
        - Row multisets are compared ignoring row order while preserving duplicate multiplicities.
-       - Integer, numeric, text, boolean, date/timestamp, and NULL values require exact canonical equality; `real` (`float4`, OID 700) and `double precision` (`float8`, OID 701) values are compared within relative/absolute tolerance (`rel_tol = 1e-6`, `abs_tol = 1e-8`, `NaN == NaN`) via canonicalized precision bucketing + pairwise verification.
+       - `numeric` / `decimal` columns (OID 1700, including mixed `integer`/`numeric` projections) are compared **by mathematical numeric value** rather than raw scale formatting: normalized via `trim_scale()` on the in-database path and via `Decimal.normalize()` formatted in fixed-point notation (`format(d, 'f')`, avoiding scientific notation such as `1E+2` for `100`) on the in-memory path, so `12.50` equals `12.5` and `5` equals `5.0`. Integer, text, boolean, date/timestamp, and NULL values require exact canonical equality; `real` (`float4`, OID 700) and `double precision` (`float8`, OID 701) values are compared within relative/absolute tolerance (`rel_tol = 1e-6`, `abs_tol = 1e-8`, `NaN == NaN`) via canonicalized precision bucketing + pairwise verification.
+       - In `compare_queries`, the equivalence pass executes both queries before the measured `EXPLAIN (ANALYZE, BUFFERS)` pass (warming `shared_buffers`), and `wall_time_speedup_x` is explicitly marked `wall_time_indicative_only: true` because **`shared_buffers` (`shared_hit + shared_read`) is the primary objective metric**.
        - Rewrites that fail equivalence receive **0 points** regardless of speedup.
    - **`maintenance` (`VACUUM` / `ANALYZE`)**:
      - Executed by the grader admin connection on the cloned DB. This is the **only** fix type under which statistics may change.
@@ -186,7 +200,7 @@ To prevent confounding variables when attributing gains to tool-design principle
 | **A (Full)** | 7 coarse tools | Enabled | Enabled (`4.5k` summary / `16k` full) | Full ergonomic design |
 | **B (-Hints)** | 7 coarse tools | **Disabled** (raw `error_code` + `message` only) | Enabled | Isolates impact of actionable error recovery |
 | **C (-Budget)** | 7 coarse tools | Enabled | **Disabled** (uncapped output, full raw SQL/lists) | Isolates impact of context budgeting & pagination |
-| **D (-Coarse)** | **10 fine-grained 1-view tools** | Enabled | Enabled | Isolates impact of coarse semantic tool merging |
+| **D (-Coarse)** | **13 fine-grained single-aspect tools** (reusing A's helpers & distilled plans; union == A) | Enabled | Enabled | Isolates impact of coarse semantic tool merging |
 | **E (Community Baseline)** | **Single `execute_sql` tool** | Standard SQL error | **50,000-char safety fallback truncation** | Mirrors community single-query Postgres MCPs; disclosed in `README.md` |
 | **F (Optional External)** | External `postgres-mcp` | Upstream default | Upstream default | Head-to-head comparison with established OSS server |
 

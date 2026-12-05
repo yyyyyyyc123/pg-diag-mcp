@@ -87,7 +87,9 @@ class FakeDatabaseManager(DatabaseManager):
         super().__init__(config or ServerConfig(dsn="postgresql://mcp_readonly:pw@localhost/test"))
         self._fake_version_num = version_num
         self._extensions = (
-            {"pg_stat_statements", "hypopg", "pg_trgm"} if extensions is None else set(extensions)
+            {"pg_stat_statements", "hypopg", "pgstattuple", "pg_trgm"}
+            if extensions is None
+            else set(extensions)
         )
         self._custom_handler = handler
         self.executed_log: list[tuple[int, str, Any]] = []

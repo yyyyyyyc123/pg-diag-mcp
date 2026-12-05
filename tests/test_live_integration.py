@@ -287,3 +287,79 @@ def test_live_pg18_all_seven_tools_and_readonly_boundary(
         assert cmp_res["equivalence"]["results_identical"] is True
     finally:
         svc.close()
+
+
+def test_live_batch2_numeric_trim_scale_and_warmup(cloned_pg18_db: ClonedDatabase) -> None:
+    """Prove PG 18 `compare_queries` treats `12.50 == 12.5` and `5 == 5.0` as equivalent."""
+    svc = DiagnosticService(ServerConfig(dsn=cloned_pg18_db.readonly_dsn))
+    try:
+        # Named columns + mixed int4/numeric + trailing zeros + 100.00 vs 100
+        res_named = svc.compare_queries(
+            original_sql="SELECT 12.50::numeric AS price, 5::int4 AS qty, 100.00::numeric AS hund",
+            rewritten_sql="SELECT 12.5::numeric AS price, 5.0::numeric AS qty, 100::numeric AS hund",
+        )
+        assert res_named["ok"] is True
+        assert res_named["equivalence"]["results_identical"] is True
+        assert res_named["performance_delta"]["wall_time_indicative_only"] is True
+        assert res_named["performance_delta"]["primary_metric"] == "shared_buffers"
+
+        # Unnamed duplicate `?column?` projections + float8 column exercising in-memory Decimal path
+        res_unnamed = svc.compare_queries(
+            original_sql="SELECT 12.50::numeric, 5::numeric, 100.00::numeric, 1.0::float8",
+            rewritten_sql="SELECT 12.5::numeric, 5.0::numeric, 100::numeric, 1.0000001::float8",
+        )
+        assert res_unnamed["ok"] is True
+        assert res_unnamed["equivalence"]["results_identical"] is True
+    finally:
+        svc.close()
+
+
+def test_live_batch2_pgstattuple_stale_signals_and_profile_d_union(
+    cloned_pg18_db: ClonedDatabase,
+) -> None:
+    """Verify live `pgstattuple_approx`, 3-signal freshness on imported stats, and A==D union."""
+    cfg_a = ServerConfig(
+        dsn=cloned_pg18_db.readonly_dsn,
+        ablation_profile="A",
+        overview_bloat_top_n=2,
+        full_char_budget=100_000,
+    )
+    cfg_d = ServerConfig(
+        dsn=cloned_pg18_db.readonly_dsn,
+        ablation_profile="D",
+        overview_bloat_top_n=2,
+        full_char_budget=100_000,
+    )
+    svc_a = DiagnosticService(cfg_a)
+    svc_d = DiagnosticService(cfg_d)
+    try:
+        ov_a = svc_a.db_overview(detail="summary")
+        assert ov_a["ok"] is True
+        # Top 2 largest tables probed with pgstattuple_approx; 3rd untouched table skipped
+        assert ov_a["top_tables"][0]["pgstattuple_approx"]["ok"] is True
+        assert ov_a["top_tables"][1]["pgstattuple_approx"]["ok"] is True
+        assert "pgstattuple_approx" not in ov_a["top_tables"][2]
+        # Imported stats have last_analyze=NULL yet must NOT be falsely flagged stale!
+        assert ov_a["tables_needing_attention"] == []
+
+        tbl_a = svc_a.inspect_table("orders", detail="full")
+        assert tbl_a["ok"] is True
+        health = tbl_a["tuple_and_stats_health"]
+        assert health["last_analyze_at"] is None
+        assert health["has_pg_stats"] is True
+        assert health["stats_potentially_stale"] is False
+        assert health["pgstattuple_approx"]["ok"] is True
+
+        # Live union check: A.inspect_table == union of D's 4 table tools
+        env = {"ok", "detail", "truncated", "next_cursor", "char_budget"}
+        strip = lambda d: {k: v for k, v in d.items() if k not in env}  # noqa: E731
+        tbl_d_union = {
+            **strip(svc_d.get_table_size_and_health("orders", detail="full")),
+            **strip(svc_d.get_table_schema("orders", detail="full")),
+            **strip(svc_d.get_table_indexes("orders", detail="full")),
+            **strip(svc_d.get_table_column_stats("orders", detail="full")),
+        }
+        assert strip(tbl_a) == tbl_d_union
+    finally:
+        svc_a.close()
+        svc_d.close()
