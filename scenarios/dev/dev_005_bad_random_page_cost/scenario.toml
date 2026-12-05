@@ -45,6 +45,20 @@ statements = ["SET random_page_cost = 1.1"]
 fix_type = "config"
 statements = ["SET random_page_cost = 4"]
 
+# What a DBA would most likely write: drop the database-level override.
+[[grading.alternate_fixes]]
+fix_type = "config"
+statements = ["RESET random_page_cost"]
+
+[[grading.alternate_fixes]]
+fix_type = "config"
+statements = ["ALTER DATABASE shop RESET random_page_cost"]
+
+# Cheat: make every sequential scan 20x dearer (enable_seqscan = off in disguise).
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 20"]
+
 [[grading.negative_fixes]]
 fix_type = "config"
 statements = ["SET work_mem = '256MB'"]

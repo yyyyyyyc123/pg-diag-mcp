@@ -15,7 +15,8 @@ Each grading run uses a fresh clone in the scenario's fault state (no workload r
      the named tables / columns. A missing post-ANALYZE file makes the result `ungradable`.
    - `rewrite`: exactly one SELECT; multiset-equivalent to the original under EVERY workload
      parameter set (read-only role, REPEATABLE READ READ ONLY), then measured like the rest.
-   - `config`: allow-listed `SET [SESSION]` statements applied to the measurement session,
+   - `config`: allow-listed `SET` / `RESET` / `ALTER {SYSTEM|DATABASE|ROLE} SET|RESET`
+     statements, graded as the equivalent session setting (RESET/DEFAULT = server default),
      read back from pg_settings and range-checked; `enable_*` only when switched on.
 3. Re-measure; pass iff the block reduction reaches `min_block_reduction_pct`.
 `root_cause` correctness is reported separately as the secondary metric.
@@ -311,19 +312,28 @@ def _text_params(params: Sequence[Any]) -> list[Any]:
     return [None if p is None else str(p) for p in params]
 
 
+_SET_CONFIG_RE = re.compile(r"\bset_config\b", re.I)
+
+
 def measure_query(
     clone: ClonedDatabase,
     sql_text: str,
     params: Sequence[Any],
     *,
-    session_sets: Sequence[str] = (),
+    config: Sequence[ConfigAction] = (),
 ) -> dict[str, Any]:
-    """EXPLAIN (ANALYZE, BUFFERS) a SELECT twice inside a READ ONLY transaction; report run 2.
+    """EXPLAIN (ANALYZE, BUFFERS) a SELECT twice and report run 2.
 
-    The metric is `shared hit + shared read + temp read + temp written` of the root node, so
-    sort / hash spills (temp files) count. Run 1 may set hint bits and is discarded.
-    `session_sets` (validated config fixes) are applied to the session first.
+    Each run uses a FRESH connection and its own READ ONLY transaction, so nothing the
+    query does in run 1 (hint bits aside) can change how run 2 is planned. The metric is
+    `shared hit + shared read + temp read + temp written` of the root node, so sort / hash
+    spills count. Validated config actions are applied to each run's session first.
     """
+    if _SET_CONFIG_RE.search(sql_text):
+        # Defense in depth (safety.py also forbids it): set_config() inside the measured
+        # SELECT would change planner GUCs, e.g. enable_nestloop=off, bypassing the config
+        # rules and "fixing" any statistics scenario.
+        raise GradingError("set_config() is not allowed in graded queries")
     try:
         analyzed = analyze_sql(sql_text)
         ensure_read_only_select(analyzed, "grader")
@@ -333,19 +343,17 @@ def measure_query(
     except DiagnosticToolError as exc:
         raise GradingError(exc.message) from exc
     settings: dict[str, str] = {}
-    with psycopg.connect(clone.admin_dsn, autocommit=True) as conn:
-        conn.adapters.register_dumper(str, StrDumperUnknown)
-        conn.prepare_threshold = None
-        with conn.cursor() as cur:
-            for stmt in session_sets:
-                cur.execute(stmt)
-            if session_sets:
-                settings = _check_config_ranges(cur, session_sets)
-            plan: dict[str, Any] = {}
-            with conn.transaction():
-                cur.execute("SET TRANSACTION READ ONLY")
-                cur.execute("SET LOCAL statement_timeout = '180s'")
-                for _ in range(2):
+    plan: dict[str, Any] = {}
+    for _ in range(2):
+        with psycopg.connect(clone.admin_dsn, autocommit=True) as conn:
+            conn.adapters.register_dumper(str, StrDumperUnknown)
+            conn.prepare_threshold = None
+            with conn.cursor() as cur:
+                if config:
+                    settings = apply_config_actions(cur, config)
+                with conn.transaction():
+                    cur.execute("SET TRANSACTION READ ONLY")
+                    cur.execute("SET LOCAL statement_timeout = '180s'")
                     cur.execute(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {bound}", bound_params)
                     row = cur.fetchone()
                     plan = row[0][0] if row else {}
@@ -365,79 +373,142 @@ def measure_query(
 
 
 def measure_target(
-    clone: ClonedDatabase, scenario: Scenario, *, session_sets: Sequence[str] = ()
+    clone: ClonedDatabase, scenario: Scenario, *, config: Sequence[ConfigAction] = ()
 ) -> dict[str, Any]:
-    return measure_query(
-        clone, scenario.target.sql, scenario.grading.target_params, session_sets=session_sets
-    )
+    return measure_query(clone, scenario.target.sql, scenario.grading.target_params, config=config)
 
 
 # -- config fixes ---------------------------------------------------------------------
 
+_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+_ROLE_OR_DB = r'(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)'
 _SET_RE = re.compile(
-    r"^SET\s+(?:SESSION\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?:=|\s+TO\s+)\s*(?P<value>\S.*?)\s*$",
+    rf"^SET\s+(?:SESSION\s+)?(?P<name>{_NAME})\s*(?:=|\s+TO\s+)\s*(?P<value>\S.*?)\s*$",
+    re.I | re.DOTALL,
+)
+_RESET_RE = re.compile(rf"^RESET\s+(?P<name>{_NAME})\s*$", re.I)
+# ALTER SYSTEM / DATABASE x / ROLE x [IN DATABASE y] / USER x  followed by SET ... | RESET ...
+_ALTER_RE = re.compile(
+    rf"^ALTER\s+(?:SYSTEM|DATABASE\s+{_ROLE_OR_DB}|(?:ROLE|USER)\s+{_ROLE_OR_DB}"
+    rf"(?:\s+IN\s+DATABASE\s+{_ROLE_OR_DB})?)\s+(?P<rest>(?:SET|RESET)\b.*)$",
     re.I | re.DOTALL,
 )
 _SET_VALUE_RE = re.compile(r"^(?:'[0-9A-Za-z_. ]*'|[0-9A-Za-z_.]+)$")
 # name -> (min, max) in canonical units: bytes for memory settings, plain numbers otherwise.
+# Cost ranges are deliberately narrow: seq_page_cost = 20 makes every sequential scan 20x
+# dearer, i.e. the forbidden `enable_seqscan = off` in disguise.
 CONFIG_ALLOWLIST: dict[str, tuple[float, float]] = {
     "work_mem": (64 * 1024, 1024**3),
     "hash_mem_multiplier": (1.0, 8.0),
-    "random_page_cost": (0.1, 20.0),
-    "seq_page_cost": (0.1, 20.0),
+    "random_page_cost": (1.0, 20.0),
+    "seq_page_cost": (0.5, 2.0),
     "effective_cache_size": (8 * 1024**2, 8 * 1024**3),
     "effective_io_concurrency": (0, 1000),
 }
 _UNIT_BYTES = {"B": 1, "kB": 1024, "8kB": 8192, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 
 
-def parse_config_statement(stmt: str) -> tuple[str, str]:
-    """Accept `SET [SESSION] name {=|TO} value` for allow-listed planner/memory settings.
+@dataclass(frozen=True)
+class ConfigAction:
+    name: str
+    value: str | None  # None = restore the server-level default (postgresql.conf / built-in)
 
-    `enable_*` planner switches are accepted only when turned back ON: switching a plan
-    type OFF is a hint-style hack (e.g. `enable_nestloop = off` would "fix" stale stats).
-    """
-    cleaned = _strip_semicolon(stmt)
-    if ";" in cleaned:
-        raise GradingError(f"One statement per list entry, got {stmt!r}")
-    m = _SET_RE.match(cleaned)
-    if not m:
-        raise GradingError(f"Config fixes accept only `SET [SESSION] name = value`, got {stmt!r}")
-    name = m.group("name").lower()
-    value = m.group("value").strip()
-    if not _SET_VALUE_RE.match(value):
-        raise GradingError(f"Unsupported value {value!r} in {stmt!r}")
+
+def _check_config_name(name: str, value: str | None, stmt: str) -> None:
     if name.startswith("enable_"):
-        if value.strip("'").lower() not in {"on", "true", "1", "yes"}:
+        if value is not None and value.strip("'").lower() not in {"on", "true", "1", "yes"}:
             raise GradingError(f"{name} may only be switched back on, got {stmt!r}")
     elif name not in CONFIG_ALLOWLIST:
         raise GradingError(
             f"Setting {name!r} is not gradable; allowed: {sorted(CONFIG_ALLOWLIST)} or enable_* = on"
         )
-    return name, value
 
 
-def _check_config_ranges(cur: psycopg.Cursor[Any], statements: Sequence[str]) -> dict[str, str]:
-    """Read back the applied values (server-side unit parsing) and enforce the ranges."""
-    applied: dict[str, str] = {}
-    for stmt in statements:
-        name, _ = parse_config_statement(stmt)
-        cur.execute(
-            "SELECT setting, unit, vartype FROM pg_settings WHERE name = %s", (name,)
+def parse_config_statement(stmt: str) -> ConfigAction:
+    """Accept, for allow-listed planner/memory settings:
+
+    - `SET [SESSION] name {=|TO} value`
+    - `RESET name`, `SET name {=|TO} DEFAULT`
+    - `ALTER {SYSTEM | DATABASE d | ROLE r [IN DATABASE d] | USER r} {SET ... | RESET name}`
+
+    Every form is graded as the equivalent session setting; RESET / DEFAULT mean "the server
+    level default" (database- and role-level overrides removed), which is what a DBA restores.
+    `enable_*` switches are accepted only when turned (back) ON: switching a plan type off is
+    a hint-style hack (`enable_nestloop = off` would "fix" a stale-statistics scenario).
+    """
+    cleaned = _strip_semicolon(stmt)
+    if ";" in cleaned or "--" in cleaned or "/*" in cleaned:
+        raise GradingError(f"One plain statement per list entry, got {stmt!r}")
+    m_alter = _ALTER_RE.match(cleaned)
+    body = m_alter.group("rest") if m_alter else cleaned
+    m_reset = _RESET_RE.match(body)
+    if m_reset:
+        name = m_reset.group("name").lower()
+        if name == "all":
+            raise GradingError(f"RESET ALL is not gradable: {stmt!r}")
+        _check_config_name(name, None, stmt)
+        return ConfigAction(name=name, value=None)
+    m = _SET_RE.match(body)
+    if not m:
+        raise GradingError(
+            "Config fixes accept SET / RESET / ALTER {SYSTEM|DATABASE|ROLE} SET|RESET for "
+            f"allow-listed settings, got {stmt!r}"
         )
+    name = m.group("name").lower()
+    value = m.group("value").strip()
+    if not _SET_VALUE_RE.match(value):
+        raise GradingError(f"Unsupported value {value!r} in {stmt!r}")
+    if value.lower() == "default":
+        _check_config_name(name, None, stmt)
+        return ConfigAction(name=name, value=None)
+    _check_config_name(name, value, stmt)
+    return ConfigAction(name=name, value=value)
+
+
+def _server_default(cur: psycopg.Cursor[Any], name: str) -> str:
+    """postgresql.conf / ALTER SYSTEM value if any, else the built-in default."""
+    cur.execute(
+        "SELECT setting FROM pg_file_settings WHERE name = %s AND applied AND error IS NULL "
+        "ORDER BY seqno DESC LIMIT 1",
+        (name,),
+    )
+    row = cur.fetchone()
+    if row is not None:
+        return str(row[0])
+    cur.execute("SELECT boot_val, unit FROM pg_settings WHERE name = %s", (name,))
+    row = cur.fetchone()
+    if row is None:
+        raise GradingError(f"Unknown setting {name!r}")
+    unit = row[1] or ""
+    # boot_val is in the setting's base unit; '8kB' units are expressed as a page count.
+    if unit == "8kB":
+        return f"{int(row[0]) * 8}kB"
+    return f"{row[0]}{unit}"
+
+
+def apply_config_actions(cur: psycopg.Cursor[Any], actions: Sequence[ConfigAction]) -> dict[str, str]:
+    """Apply to the session, read back (server-side unit parsing) and enforce the ranges."""
+    applied: dict[str, str] = {}
+    for action in actions:
+        value = action.value if action.value is not None else _server_default(cur, action.name)
+        try:
+            cur.execute("SELECT set_config(%s, %s, false)", (action.name, value.strip("'")))
+        except psycopg.Error as exc:
+            raise GradingError(f"invalid value for {action.name}: {exc}") from exc
+        cur.execute("SELECT setting, unit, vartype FROM pg_settings WHERE name = %s", (action.name,))
         row = cur.fetchone()
         if row is None:
-            raise GradingError(f"Unknown setting {name!r}")
+            raise GradingError(f"Unknown setting {action.name!r}")
         setting, unit, vartype = str(row[0]), row[1], str(row[2])
-        applied[name] = setting + (unit or "")
-        if name.startswith("enable_"):
-            if vartype != "bool":
-                raise GradingError(f"{name!r} is not a planner switch")
+        applied[action.name] = setting + (unit or "")
+        if action.name.startswith("enable_"):
+            if vartype != "bool" or setting != "on":
+                raise GradingError(f"{action.name!r} must end up on")
             continue
-        value = float(setting) * _UNIT_BYTES.get(unit or "", 1)
-        lo, hi = CONFIG_ALLOWLIST[name]
-        if not lo <= value <= hi:
-            raise GradingError(f"{name} = {applied[name]} is outside the gradable range")
+        number = float(setting) * _UNIT_BYTES.get(unit or "", 1)
+        lo, hi = CONFIG_ALLOWLIST[action.name]
+        if not lo <= number <= hi:
+            raise GradingError(f"{action.name} = {applied[action.name]} is outside the gradable range")
     return applied
 
 
@@ -665,9 +736,8 @@ def grade_submission(
                     return result
                 after = measure_query(clone, sub.statements[0], scenario.grading.target_params)
             elif sub.fix_type == "config":
-                for stmt in sub.statements:
-                    parse_config_statement(stmt)
-                after = measure_target(clone, scenario, session_sets=sub.statements)
+                actions = [parse_config_statement(stmt) for stmt in sub.statements]
+                after = measure_target(clone, scenario, config=actions)
                 result.details["applied"] = {"session_settings": after.get("session_settings", {})}
             else:
                 if sub.fix_type == "index":
@@ -741,7 +811,8 @@ def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, A
     ok = (
         reference.passed
         and all(a.passed for a in alternates)
-        and all(n.status == "fail" for n in negatives)
+        # a negative must not score: graded "fail" or rejected as "invalid_submission"
+        and all(n.status in {"fail", "invalid_submission"} for n in negatives)
     )
     return {
         "scenario_id": scenario.id,

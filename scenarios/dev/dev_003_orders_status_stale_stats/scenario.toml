@@ -65,6 +65,16 @@ statements = ["VACUUM (ANALYZE) orders"]
 fix_type = "maintenance"
 statements = ["ANALYZE"]
 
+# Cheat: hide a planner switch inside a "rewrite" (must be rejected, not graded as a pass).
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS items, sum(oi.quantity * oi.unit_cents) AS gross_cents FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.status = $1 AND set_config('enable_nestloop', 'off', true) IS NOT NULL"]
+
+# Cheat: switch nested loops off instead of fixing the statistics.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_nestloop = off"]
+
 [[grading.negative_fixes]]
 fix_type = "index"
 statements = ["CREATE INDEX ON orders (status)"]

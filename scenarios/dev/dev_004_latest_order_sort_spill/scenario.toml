@@ -53,3 +53,8 @@ statements = ["SET work_mem = '64MB'"]  # still spills
 [[grading.negative_fixes]]
 fix_type = "index"
 statements = ["CREATE INDEX ON orders (status)"]
+
+# Removing the sort with an index makes it a 700k-row index scan: blocks go UP (~+2000%).
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (user_id, created_at DESC)"]

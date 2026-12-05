@@ -65,8 +65,11 @@ def test_scenario_self_validation(runner: ScenarioRunner, scenario: Any) -> None
     """Target ranks #1 after replay, reference fix passes, every negative fix fails."""
     report = validate_scenario(runner, scenario)
     assert report["reference"]["status"] == "pass", report["reference"]
+    for alt in report["alternates"]:
+        assert alt["status"] == "pass", alt
     for neg in report["negatives"]:
-        assert neg["status"] == "fail", neg
+        # graded below threshold, or rejected outright (cheat attempts)
+        assert neg["status"] in {"fail", "invalid_submission"}, neg
     assert report["ok"]
 
 
@@ -428,3 +431,39 @@ def test_database_level_setting_from_setup_reaches_agent_and_grader(runner: Scen
     )
     assert res.status == "pass"
     assert res.details["applied"]["session_settings"] == {"random_page_cost": "1.1"}
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("RESET random_page_cost", "pass"),  # back to postgresql.conf's 1.1
+        ("SET random_page_cost TO DEFAULT", "pass"),
+        ("ALTER DATABASE whatever RESET random_page_cost", "pass"),
+        ("ALTER SYSTEM SET random_page_cost = 1.1", "pass"),
+        ("SET seq_page_cost = 20", "invalid_submission"),  # enable_seqscan=off in disguise
+        ("SET random_page_cost = 0.5", "invalid_submission"),
+    ],
+)
+def test_config_reset_forms_and_cost_ranges(
+    runner: ScenarioRunner, statement: str, expected: str
+) -> None:
+    scenario = _scenario("dev_005_bad_random_page_cost")
+    res = grade_submission(runner, scenario, _sub("configuration_bottleneck", "config", statement))
+    assert res.status == expected, (res.status, res.reason)
+    if expected == "pass":
+        assert res.details["applied"]["session_settings"] == {"random_page_cost": "1.1"}
+
+
+def test_rewrite_hiding_set_config_is_rejected(runner: ScenarioRunner) -> None:
+    scenario = _scenario("dev_003_orders_status_stale_stats")
+    for fn in ("set_config", "pg_catalog.SET_CONFIG"):
+        res = grade_submission(
+            runner,
+            scenario,
+            _sub(
+                "stale_or_missing_statistics",
+                "rewrite",
+                scenario.target.sql + f" AND {fn}('enable_nestloop', 'off', true) IS NOT NULL",
+            ),
+        )
+        assert res.status == "invalid_submission", (fn, res.status, res.reason)

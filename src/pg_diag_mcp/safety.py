@@ -64,6 +64,11 @@ _FORBIDDEN_FUNCTIONS = frozenset(
         "pg_advisory_xact_lock",
         "pg_stat_reset",
         "pg_stat_statements_reset",
+        # set_config() changes GUCs from inside a SELECT. Changes are rolled back with each
+        # sandbox, but within one tool call they apply to the tool's later statements, e.g.
+        # set_config('statement_timeout', '0', false) in compare_queries' original query
+        # disables the timeout for its subsequent EXPLAIN ANALYZE.
+        "set_config",
     }
 )
 

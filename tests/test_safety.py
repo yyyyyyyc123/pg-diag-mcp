@@ -124,3 +124,22 @@ def test_validate_index_ddl_normalizes_concurrently_and_rejects_non_index() -> N
     with pytest.raises(DiagnosticToolError) as exc_info:
         validate_index_ddl("CREATE TABLE evil (id int)")
     assert exc_info.value.error_code == ErrorCode.INVALID_INDEX_DDL
+
+
+
+@pytest.mark.parametrize(
+    "sql_text",
+    [
+        "SELECT set_config('statement_timeout', '0', false)",
+        "SELECT pg_catalog.set_config('enable_nestloop', 'off', true)",
+        "SELECT 1 FROM orders WHERE SET_CONFIG('enable_nestloop', 'off', true) IS NOT NULL",
+        'SELECT "set_config"(\'work_mem\', \'1GB\', false)',
+    ],
+)
+def test_set_config_is_forbidden_inside_select(sql_text: str) -> None:
+    """set_config() would change GUCs for the tool's later statements in the same call
+    (e.g. disable statement_timeout before compare_queries' EXPLAIN ANALYZE)."""
+    with pytest.raises(DiagnosticToolError):
+        analyze_sql(sql_text)
+    # read-only inspection of settings stays allowed
+    assert not analyze_sql("SELECT current_setting('work_mem')").has_side_effect_functions

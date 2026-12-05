@@ -156,20 +156,32 @@ def test_find_slow_queries_hides_callers_own_statements_by_default() -> None:
 
 
 @pytest.mark.parametrize(
-    ("stmt", "name"),
+    ("stmt", "name", "value"),
     [
-        ("SET work_mem = '256MB'", "work_mem"),
-        ("SET SESSION work_mem TO '64MB';", "work_mem"),
-        ("set random_page_cost = 1.1", "random_page_cost"),
-        ("SET hash_mem_multiplier = 4", "hash_mem_multiplier"),
-        ("SET enable_nestloop = on", "enable_nestloop"),
-        ("SET enable_indexscan TO true", "enable_indexscan"),
+        ("SET work_mem = '256MB'", "work_mem", "'256MB'"),
+        ("SET SESSION work_mem TO '64MB';", "work_mem", "'64MB'"),
+        ("set random_page_cost = 1.1", "random_page_cost", "1.1"),
+        ("SET hash_mem_multiplier = 4", "hash_mem_multiplier", "4"),
+        ("SET enable_nestloop = on", "enable_nestloop", "on"),
+        ("SET enable_indexscan TO true", "enable_indexscan", "true"),
+        # restore-the-default forms a DBA would actually write
+        ("RESET random_page_cost", "random_page_cost", None),
+        ("SET random_page_cost TO DEFAULT", "random_page_cost", None),
+        ("ALTER DATABASE shop RESET random_page_cost", "random_page_cost", None),
+        ('ALTER DATABASE "Shop DB" SET random_page_cost = 1.1', "random_page_cost", "1.1"),
+        ("ALTER SYSTEM SET work_mem = '256MB'", "work_mem", "'256MB'"),
+        ("ALTER ROLE app IN DATABASE shop SET work_mem TO '128MB'", "work_mem", "'128MB'"),
+        ("ALTER USER app RESET work_mem", "work_mem", None),
+        ("RESET enable_seqscan", "enable_seqscan", None),
     ],
 )
-def test_parse_config_statement_accepts_allowlisted_settings(stmt: str, name: str) -> None:
+def test_parse_config_statement_accepts_allowlisted_settings(
+    stmt: str, name: str, value: str | None
+) -> None:
     from pg_diag_mcp.bench.grader import parse_config_statement
 
-    assert parse_config_statement(stmt)[0] == name
+    action = parse_config_statement(stmt)
+    assert (action.name, action.value) == (name, value)
 
 
 @pytest.mark.parametrize(
@@ -177,13 +189,16 @@ def test_parse_config_statement_accepts_allowlisted_settings(stmt: str, name: st
     [
         "SET enable_nestloop = off",  # hint-style hack, not a configuration fix
         "SET enable_seqscan TO false",
+        "ALTER DATABASE shop SET enable_nestloop = off",
         "SET LOCAL work_mem = '256MB'",
-        "RESET work_mem",
-        "ALTER SYSTEM SET work_mem = '256MB'",
+        "RESET ALL",
+        "ALTER SYSTEM RESET ALL",
         "SET statement_timeout = 0",
+        "ALTER SYSTEM SET shared_preload_libraries = 'x'",
         "SET session_replication_role = replica",
         "SET work_mem = '256MB'; SELECT 1",
         "SET work_mem = '1MB' -- x",
+        "ALTER TABLE orders SET (fillfactor = 50)",
     ],
 )
 def test_parse_config_statement_rejects_others(stmt: str) -> None:
