@@ -4,15 +4,41 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, cast
 
 import psycopg
+from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg.types.string import StrDumperUnknown
 from psycopg_pool import ConnectionPool
 
 from pg_diag_mcp.config import ServerConfig
 from pg_diag_mcp.errors import DiagnosticToolError, ErrorCode, map_pg_exception
+
+
+class _TimeoutGuardedCursor:
+    """Cursor proxy that re-applies the sandbox timeouts before every statement.
+
+    The SQL blacklist cannot see inside strings executed by other functions, so a statement
+    may still manage to change `statement_timeout` / `lock_timeout` for the rest of the
+    transaction. Re-issuing `SET LOCAL` before each statement bounds such a change to the one
+    statement that made it; the transaction-level rollback undoes it entirely afterwards.
+    """
+
+    def __init__(self, cur: psycopg.Cursor[dict[str, Any]], guard_sql: str) -> None:
+        self._cur = cur
+        self._guard_sql = guard_sql
+
+    def execute(self, query: Any, params: Any = None, **kwargs: Any) -> _TimeoutGuardedCursor:
+        # In a failed transaction only ROLLBACK [TO SAVEPOINT] is accepted; the guard is
+        # re-applied by the next statement after the rollback.
+        if self._cur.connection.info.transaction_status != TransactionStatus.INERROR:
+            self._cur.execute(self._guard_sql)
+        self._cur.execute(query, params, **kwargs)
+        return self
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cur, name)
 
 
 class DatabaseManager:
@@ -49,6 +75,12 @@ class DatabaseManager:
             )
         return self._pool
 
+    def _timeout_guard_sql(self) -> str:
+        return (
+            f"SET LOCAL statement_timeout = '{int(self.config.statement_timeout_ms)}ms'; "
+            f"SET LOCAL lock_timeout = '{int(self.config.lock_timeout_ms)}ms'"
+        )
+
     def close(self) -> None:
         if self._pool is not None:
             self._pool.close()
@@ -68,13 +100,9 @@ class DatabaseManager:
                     iso = "ISOLATION LEVEL REPEATABLE READ " if repeatable_read else ""
                     cur.execute(f"BEGIN {iso}READ ONLY")
                     try:
-                        cur.execute(
-                            f"SET LOCAL statement_timeout = '{int(self.config.statement_timeout_ms)}ms'"
-                        )
-                        cur.execute(
-                            f"SET LOCAL lock_timeout = '{int(self.config.lock_timeout_ms)}ms'"
-                        )
-                        yield cur
+                        guard = self._timeout_guard_sql()
+                        cur.execute(guard)
+                        yield cast(Any, _TimeoutGuardedCursor(cur, guard))
                     finally:
                         try:
                             cur.execute("ROLLBACK")
@@ -111,13 +139,9 @@ class DatabaseManager:
                     cur.execute("BEGIN")
                     try:
                         cur.execute("SET LOCAL transaction_read_only = off")
-                        cur.execute(
-                            f"SET LOCAL statement_timeout = '{int(self.config.statement_timeout_ms)}ms'"
-                        )
-                        cur.execute(
-                            f"SET LOCAL lock_timeout = '{int(self.config.lock_timeout_ms)}ms'"
-                        )
-                        yield cur
+                        guard = self._timeout_guard_sql()
+                        cur.execute(guard)
+                        yield cast(Any, _TimeoutGuardedCursor(cur, guard))
                     finally:
                         try:
                             cur.execute("ROLLBACK")

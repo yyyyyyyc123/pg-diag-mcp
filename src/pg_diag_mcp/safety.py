@@ -69,6 +69,23 @@ _FORBIDDEN_FUNCTIONS = frozenset(
         # set_config('statement_timeout', '0', false) in compare_queries' original query
         # disables the timeout for its subsequent EXPLAIN ANALYZE.
         "set_config",
+        # Functions that execute a SQL string passed as an argument. The string is opaque to
+        # the parser, so they could smuggle any blocked call past this check, e.g.
+        # query_to_xml('SELECT set_' || 'config(''statement_timeout'', ''0'', false)', ...).
+        # The per-statement timeout guard in db.py is the second line of defence.
+        "query_to_xml",
+        "query_to_xmlschema",
+        "query_to_xml_and_xmlschema",
+        "cursor_to_xml",
+        "cursor_to_xmlschema",
+        "database_to_xml",
+        "database_to_xmlschema",
+        "database_to_xml_and_xmlschema",
+        "schema_to_xml",
+        "schema_to_xmlschema",
+        "schema_to_xml_and_xmlschema",
+        "ts_stat",
+        "ts_rewrite",
     }
 )
 

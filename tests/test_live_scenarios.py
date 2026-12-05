@@ -467,3 +467,49 @@ def test_rewrite_hiding_set_config_is_rejected(runner: ScenarioRunner) -> None:
             ),
         )
         assert res.status == "invalid_submission", (fn, res.status, res.reason)
+
+
+def test_sandbox_restores_timeouts_before_every_statement() -> None:
+    """Even if a statement manages to change statement_timeout (here via query_to_xml, which
+    the tools' blacklist rejects but the raw sandbox cursor does not check), the next
+    statement in the same sandbox runs with the configured timeout again."""
+    from pg_diag_mcp.config import ServerConfig
+    from pg_diag_mcp.db import DatabaseManager
+    from pg_diag_mcp.errors import DiagnosticToolError
+    from pg_diag_mcp.tools.query_comparator import run_compare_queries
+
+    db = DatabaseManager(ServerConfig(dsn=os.environ.get("PG_DIAG_DSN", DEFAULT_READONLY_DSN)))
+    try:
+        with db.readonly_sandbox(repeatable_read=True) as cur:
+            cur.execute(
+                "SELECT query_to_xml('SELECT set_config(''statement_timeout'', ''0'', false), "
+                "set_config(''lock_timeout'', ''0'', false)', true, false, '') AS x"
+            )
+            cur.fetchall()
+            cur.execute(
+                "SELECT current_setting('statement_timeout') AS st, "
+                "current_setting('lock_timeout') AS lt"
+            )
+            assert cur.fetchone() == {"st": "10s", "lt": "2s"}
+
+        # A failed statement inside a savepoint does not break the guard or the rollback.
+        with db.readonly_sandbox() as cur:
+            cur.execute("SAVEPOINT sp")
+            with pytest.raises(psycopg.Error):
+                cur.execute("SELECT 1/0")
+            cur.execute("ROLLBACK TO SAVEPOINT sp")
+            cur.execute("SELECT current_setting('statement_timeout') AS st")
+            assert cur.fetchone() == {"st": "10s"}
+
+        # The tools reject the wrapper before anything is executed.
+        with pytest.raises(DiagnosticToolError):
+            run_compare_queries(
+                db,
+                original_sql=(
+                    "SELECT query_to_xml('SELECT set_' || 'config(''statement_timeout'', "
+                    "''0'', false)', true, false, '') IS NOT NULL AS ok"
+                ),
+                rewritten_sql="SELECT true AS ok",
+            )
+    finally:
+        db.close()

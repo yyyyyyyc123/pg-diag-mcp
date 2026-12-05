@@ -143,3 +143,26 @@ def test_set_config_is_forbidden_inside_select(sql_text: str) -> None:
         analyze_sql(sql_text)
     # read-only inspection of settings stays allowed
     assert not analyze_sql("SELECT current_setting('work_mem')").has_side_effect_functions
+
+
+@pytest.mark.parametrize(
+    "sql_text",
+    [
+        # string-executing wrappers hide a blocked call from the parser
+        "SELECT query_to_xml('SELECT set_' || 'config(''statement_timeout'', ''0'', false)', true, false, '') IS NOT NULL",
+        "SELECT * FROM orders WHERE pg_catalog.query_to_xml('SELECT 1', true, false, '') IS NOT NULL",
+        "SELECT query_to_xmlschema('SELECT 1', true, false, '')",
+        "SELECT query_to_xml_and_xmlschema('SELECT 1', true, false, '')",
+        "SELECT cursor_to_xml('c', 1, true, false, '')",
+        "SELECT * FROM ts_stat('SELECT to_tsvector(set_' || 'config(''work_mem'', ''1GB'', false))')",
+        "SELECT ts_rewrite(to_tsquery('a'), 'SELECT to_tsquery(''a''), to_tsquery(''b'')')",
+        "SELECT SCHEMA_TO_XML('public', true, false, '')",
+        "SELECT database_to_xmlschema(true, false, '')",
+    ],
+)
+def test_sql_string_executing_functions_are_forbidden(sql_text: str) -> None:
+    with pytest.raises(DiagnosticToolError) as exc_info:
+        analyze_sql(sql_text)
+    assert exc_info.value.error_code == ErrorCode.SQL_FORBIDDEN_FUNCTION
+    # plain XML / full-text functions that do not execute SQL strings stay allowed
+    assert analyze_sql("SELECT to_tsvector('a b'), xmlelement(name x, 1)") is not None
