@@ -25,6 +25,7 @@ def assess_stats_freshness(
     n_live_tup: int,
     n_dead_tup: int,
     n_mod_since_analyze: int,
+    measured_live_tuples: int | None = None,
 ) -> dict[str, Any]:
     """Evaluate statistics freshness WITHOUT relying on `last_analyze` / `last_autoanalyze`.
 
@@ -34,19 +35,27 @@ def assess_stats_freshness(
     Instead, staleness is determined from three objective signals:
       1. Presence of rows in `pg_statistic` (exposed via `pg_stats`).
       2. Ratio of `n_mod_since_analyze` to table row scale.
-      3. Divergence between `pg_class.reltuples` and `pg_stat_user_tables.n_live_tup`
-         (when `pgstat` has observed activity on this database).
+      3. Divergence between `pg_class.reltuples` and the MEASURED live tuple count from
+         `pgstattuple_approx` (`measured_live_tuples`).
+
+    Why signal 3 never uses `pg_stat_user_tables.n_live_tup`:
+    pgstat counters are NOT copied by `CREATE DATABASE ... TEMPLATE`, so on a cloned database
+    `n_live_tup` is only a delta since the clone (UPDATE does not change it at all). After an
+    UPDATE-only bloat setup a 50-row table reports `reltuples=50, n_live_tup=0, n_dead_tup=10`,
+    which would falsely look like a 100% divergence. When no measurement is available the
+    signal is skipped rather than guessed.
     """
     est_nonneg = max(0, int(planner_est_rows))
-    row_scale = max(int(n_live_tup), est_nonneg, 1)
+    measured = None if measured_live_tuples is None else max(0, int(measured_live_tuples))
+    row_scale = max(est_nonneg, measured or 0, int(n_live_tup), 1)
     mod_ratio_pct = (
         round((int(n_mod_since_analyze) * 100.0) / row_scale, 2)
-        if (n_live_tup > 0 or est_nonneg > 0 or n_mod_since_analyze > 0)
+        if (row_scale > 1 or n_mod_since_analyze > 0)
         else 0.0
     )
 
     signals: list[str] = []
-    table_non_empty = planner_relpages > 0 or est_nonneg > 0 or n_live_tup > 0
+    table_non_empty = planner_relpages > 0 or est_nonneg > 0 or n_live_tup > 0 or bool(measured)
     if table_non_empty and not has_pg_stats:
         signals.append("missing_pg_stats")
 
@@ -56,26 +65,43 @@ def assess_stats_freshness(
     ):
         signals.append("high_mod_since_analyze_ratio")
 
-    # On an untouched cloned DB, pgstat counters (n_live_tup, n_dead_tup, n_mod_since_analyze)
-    # all start at 0 while reltuples holds the imported count — that is NOT staleness.
-    pgstat_has_observations = n_live_tup > 0 or n_dead_tup > 0 or n_mod_since_analyze > 0
     reltuples_diff_pct: float | None = None
-    if pgstat_has_observations:
-        denom = max(est_nonneg, n_live_tup, 1)
-        reltuples_diff_pct = round((abs(est_nonneg - n_live_tup) * 100.0) / denom, 2)
+    if measured is not None:
+        denom = max(est_nonneg, measured, 1)
+        reltuples_diff_pct = round((abs(est_nonneg - measured) * 100.0) / denom, 2)
         if (
-            max(est_nonneg, n_live_tup) >= RELTUPLES_DIFF_MIN_ROWS
+            max(est_nonneg, measured) >= RELTUPLES_DIFF_MIN_ROWS
             and reltuples_diff_pct >= RELTUPLES_DIFF_PCT_THRESHOLD
         ):
-            signals.append("reltuples_live_tup_divergence")
+            signals.append("reltuples_measured_divergence")
 
     return {
         "has_pg_stats": has_pg_stats,
         "mod_since_analyze_pct": mod_ratio_pct,
-        "reltuples_vs_live_tup_pct_diff": reltuples_diff_pct,
+        "reltuples_vs_measured_pct_diff": reltuples_diff_pct,
+        "divergence_basis": "pgstattuple_approx" if measured is not None else "unavailable",
         "stats_potentially_stale": len(signals) > 0,
         "stale_stats_signals": signals,
     }
+
+
+def measured_live_tuples_from_probe(probe: dict[str, Any] | None) -> int | None:
+    """Return the measured live tuple count from a successful `pgstattuple_approx` probe."""
+    if not probe or probe.get("ok") is not True:
+        return None
+    value = probe.get("approx_live_tuple_count")
+    return None if value is None else int(value)
+
+
+def preferred_dead_tuple_pct(
+    probe: dict[str, Any] | None, *, n_live_tup: int, n_dead_tup: int
+) -> tuple[float, str]:
+    """Prefer measured dead-tuple % over counter-derived % (counters are clone deltas)."""
+    if probe and probe.get("ok") is True and probe.get("dead_tuple_pct") is not None:
+        return float(probe["dead_tuple_pct"]), "pgstattuple_approx"
+    total = int(n_live_tup) + int(n_dead_tup)
+    pct = round((int(n_dead_tup) * 100.0) / total, 2) if total > 0 else 0.0
+    return pct, "pgstat_counters"
 
 
 def probe_pgstattuple_approx(
@@ -102,6 +128,7 @@ def probe_pgstattuple_approx(
         cur.execute(
             """
             SELECT
+                approx_tuple_count::bigint AS approx_live_tuple_count,
                 round(approx_tuple_percent::numeric, 2) AS approx_live_tuple_pct,
                 round(dead_tuple_percent::numeric, 2) AS dead_tuple_pct,
                 dead_tuple_count,
@@ -119,6 +146,7 @@ def probe_pgstattuple_approx(
             "dead_tuple_pct": float(row.get("dead_tuple_pct") or 0.0),
             "dead_tuple_count": int(row.get("dead_tuple_count") or 0),
             "dead_tuple_bytes": int(row.get("dead_tuple_len") or 0),
+            "approx_live_tuple_count": int(row.get("approx_live_tuple_count") or 0),
             "approx_live_tuple_pct": float(row.get("approx_live_tuple_pct") or 0.0),
             "approx_free_space_pct": float(row.get("approx_free_space_pct") or 0.0),
             "scanned_pct": float(row.get("scanned_pct") or 0.0),
@@ -307,8 +335,19 @@ def fetch_table_size_and_health_section(
     live_tup = int(st.get("n_live_tup") or 0)
     dead_tup = int(st.get("n_dead_tup") or 0)
     mod_since_analyze = int(st.get("n_mod_since_analyze") or 0)
-    total_tup = live_tup + dead_tup
-    dead_ratio_pct = round((dead_tup * 100.0) / total_tup, 2) if total_tup > 0 else 0.0
+
+    has_pgstattuple = DatabaseManager.has_extension(cur, "pgstattuple")
+    pgstattuple_info = probe_pgstattuple_approx(
+        cur,
+        relid=relid,
+        relkind=relkind,
+        has_pgstattuple=has_pgstattuple,
+        config=config,
+    )
+    measured_live = measured_live_tuples_from_probe(pgstattuple_info)
+    dead_ratio_pct, dead_pct_source = preferred_dead_tuple_pct(
+        pgstattuple_info, n_live_tup=live_tup, n_dead_tup=dead_tup
+    )
 
     cur.execute(
         """
@@ -325,7 +364,7 @@ def fetch_table_size_and_health_section(
     est_tuple_bytes = int(width_row.get("est_row_data_bytes") or 64) + 28
     actual_pages = int(rel["planner_relpages"])
     planner_est_rows = int(rel["planner_est_rows"])
-    row_ref = max(live_tup, max(0, planner_est_rows), 1)
+    row_ref = max(measured_live or 0, max(0, planner_est_rows), 1)
     est_min_pages = max(1, int((row_ref * est_tuple_bytes) / 8100)) if row_ref > 1 else 1
     page_bloat_ratio = round(actual_pages / est_min_pages, 2) if actual_pages > 10 else 1.0
 
@@ -336,15 +375,7 @@ def fetch_table_size_and_health_section(
         n_live_tup=live_tup,
         n_dead_tup=dead_tup,
         n_mod_since_analyze=mod_since_analyze,
-    )
-
-    has_pgstattuple = DatabaseManager.has_extension(cur, "pgstattuple")
-    pgstattuple_info = probe_pgstattuple_approx(
-        cur,
-        relid=relid,
-        relkind=relkind,
-        has_pgstattuple=has_pgstattuple,
-        config=config,
+        measured_live_tuples=measured_live,
     )
 
     last_vac = st.get("last_vacuum") or st.get("last_autovacuum")
@@ -364,10 +395,12 @@ def fetch_table_size_and_health_section(
             "n_live_tup": live_tup,
             "n_dead_tup": dead_tup,
             "dead_tuple_pct": dead_ratio_pct,
+            "dead_tuple_pct_source": dead_pct_source,
             "pgstattuple_approx": pgstattuple_info,
             "n_mod_since_analyze": mod_since_analyze,
             "mod_since_analyze_pct": freshness["mod_since_analyze_pct"],
-            "reltuples_vs_live_tup_pct_diff": freshness["reltuples_vs_live_tup_pct_diff"],
+            "reltuples_vs_measured_pct_diff": freshness["reltuples_vs_measured_pct_diff"],
+            "divergence_basis": freshness["divergence_basis"],
             "has_pg_stats": freshness["has_pg_stats"],
             "stats_potentially_stale": freshness["stats_potentially_stale"],
             "stale_stats_signals": freshness["stale_stats_signals"],

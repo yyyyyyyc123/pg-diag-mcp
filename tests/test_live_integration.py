@@ -363,3 +363,48 @@ def test_live_batch2_pgstattuple_stale_signals_and_profile_d_union(
     finally:
         svc_a.close()
         svc_d.close()
+
+
+def test_live_stale_signal_uses_measured_tuples_not_clone_counters() -> None:
+    """Regression: pgstat counters are clone deltas (UPDATE never bumps n_live_tup).
+
+    - UPDATE-only bloat must NOT raise `reltuples_measured_divergence`, and the reported
+      dead-tuple % must come from `pgstattuple_approx`, not from the 0-based counters.
+    - A bulk INSERT growing the table by >50% after stats import MUST raise it.
+    """
+    mgr = TemplateCloneManager(admin_dsn=ADMIN_DSN, readonly_base_dsn=RO_BASE_DSN)
+    with mgr.isolated_trial_db(template_db="bench_template", prefix="it_stale") as cloned:
+        cfg = ServerConfig(dsn=cloned.readonly_dsn, ablation_profile="A", full_char_budget=100_000)
+
+        with psycopg.connect(cloned.admin_dsn, autocommit=True) as admin:
+            admin.execute("UPDATE orders SET updated_at = updated_at WHERE id % 4 = 0")
+        svc = DiagnosticService(cfg)
+        try:
+            health = svc.inspect_table("orders", detail="full")["tuple_and_stats_health"]
+            assert health["n_live_tup"] == 0  # proves counters are clone deltas
+            assert health["n_dead_tup"] > 0
+            assert health["divergence_basis"] == "pgstattuple_approx"
+            assert "reltuples_measured_divergence" not in health["stale_stats_signals"]
+            assert health["dead_tuple_pct_source"] == "pgstattuple_approx"
+            assert 5.0 < health["dead_tuple_pct"] < 60.0
+        finally:
+            svc.close()
+
+        with psycopg.connect(cloned.admin_dsn, autocommit=True) as admin:
+            admin.execute(
+                """
+                INSERT INTO orders
+                SELECT id + (SELECT max(id) FROM orders), external_order_no, user_id,
+                       merchant_id, status, channel, currency, total_cents, coupon_code,
+                       shipping_region, metadata, created_at, updated_at
+                FROM orders
+                WHERE id % 10 < 7
+                """
+            )
+        svc = DiagnosticService(cfg)
+        try:
+            health = svc.inspect_table("orders", detail="full")["tuple_and_stats_health"]
+            assert "reltuples_measured_divergence" in health["stale_stats_signals"]
+            assert health["stats_potentially_stale"] is True
+        finally:
+            svc.close()

@@ -11,6 +11,8 @@ from pg_diag_mcp.config import DetailLevel
 from pg_diag_mcp.db import DatabaseManager
 from pg_diag_mcp.tools.table_inspector import (
     assess_stats_freshness,
+    measured_live_tuples_from_probe,
+    preferred_dead_tuple_pct,
     probe_pgstattuple_approx,
 )
 
@@ -266,6 +268,10 @@ def fetch_tables_health_section(
             n_live_tup=live_tup,
             n_dead_tup=dead_tup,
             n_mod_since_analyze=mod_since,
+            measured_live_tuples=measured_live_tuples_from_probe(pgstattuple_res),
+        )
+        dead_pct, dead_pct_source = preferred_dead_tuple_pct(
+            pgstattuple_res, n_live_tup=live_tup, n_dead_tup=dead_tup
         )
 
         entry: dict[str, Any] = {
@@ -274,7 +280,8 @@ def fetch_tables_health_section(
             "est_rows": est_rows,
             "n_live_tup": live_tup,
             "n_dead_tup": dead_tup,
-            "dead_tup_pct": float(r.get("dead_tup_pct") or 0.0),
+            "dead_tup_pct": dead_pct,
+            "dead_tup_pct_source": dead_pct_source,
             "n_mod_since_analyze": mod_since,
             "seq_scan": int(r.get("seq_scan") or 0),
             "idx_scan": int(r.get("idx_scan") or 0),
@@ -303,6 +310,7 @@ def fetch_tables_health_section(
                     "table": t_label,
                     "n_live_tup": live_tup,
                     "n_dead_tup": dead_tup,
+                    "dead_tup_pct": dead_pct,
                     "n_mod_since_analyze": mod_since,
                     "planner_reltuples": est_rows,
                     "has_pg_stats": freshness["has_pg_stats"],
@@ -349,6 +357,10 @@ def fetch_tables_health_section(
             n_live_tup=live_tup,
             n_dead_tup=dead_tup,
             n_mod_since_analyze=mod_since,
+            measured_live_tuples=measured_live_tuples_from_probe(pgstattuple_res),
+        )
+        dead_pct, dead_pct_source = preferred_dead_tuple_pct(
+            pgstattuple_res, n_live_tup=live_tup, n_dead_tup=dead_tup
         )
         measured_bloat_high = bool(
             pgstattuple_res
@@ -368,6 +380,7 @@ def fetch_tables_health_section(
                     "table": t_label,
                     "n_live_tup": live_tup,
                     "n_dead_tup": dead_tup,
+                    "dead_tup_pct": dead_pct,
                     "n_mod_since_analyze": mod_since,
                     "planner_reltuples": est_rows,
                     "has_pg_stats": freshness["has_pg_stats"],

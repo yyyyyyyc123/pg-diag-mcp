@@ -81,6 +81,8 @@ Every single `(model, ablation_profile, scenario, trial_id)` run follows an isol
 | 6 | `simulate_indexes` | Virtual index what-if testing via `hypopg` (`CREATE [UNIQUE] INDEX` validated by `sqlglot`, passed as parameter to `hypopg_create_index(%s)`) | **Same DB connection** guaranteed for create + `EXPLAIN` + `hypopg_reset()`; **max 3 indexes**; reports estimated index bytes |
 | 7 | `compare_queries` | Runs `original_sql` and `rewritten_sql` inside one `REPEATABLE READ READ ONLY` transaction to verify multiset equivalence (`numeric` value equality + float tolerance) and `BUFFERS` reduction | `shared_buffers` primary metric; `wall_time_speedup_x` warmed & marked `wall_time_indicative_only: true` |
 
+**Output budget contract (all of A / B / D)**: when a response exceeds its character budget, `finalize_response` (1) pages the primary list via `next_cursor`, then (2) recursively sheds verbose nested lists/strings by priority. Every trimmed field is listed in `truncated_paths` (e.g. `plan.compact_tree`) with a `truncation_hint` telling the agent how to recover it (`detail='full'`, a narrower tool, or `next_cursor`); room for the hint is reserved inside the advertised `char_budget`. Values the agent must reuse verbatim (`ddl`, `hypo_index_name`, `index_name`, multiset hashes, `query_id`) are never shortened, conclusion lists (`candidate_indexes`, `stale_stats_signals`) are never trimmed, and conclusion sections (`error`, `equivalence`, `cost_comparison`, `performance_delta`) are never dropped — under an absurdly small budget the payload may exceed the budget rather than lose its conclusion.
+
 ### 3.3 Deterministic `auto_sample` Algorithm in `explain_query`
 Queries captured in `pg_stat_statements` contain `$1, $2, ...` positional placeholders. Generic plans (`EXPLAIN (GENERIC_PLAN)`) assume average selectivity and can hide **parameter skew** (where a hot value causes a Seq Scan while a rare value uses an Index Scan, or vice versa). Random sampling from tables breaks reproducibility.
 
@@ -141,7 +143,8 @@ When `pg_stat_statements` is unavailable or disabled (`EXT_MISSING_PG_STAT_STATE
   - Consequently, `db_overview` and `inspect_table` evaluate statistics staleness strictly from three timestamp-independent signals:
     1. Whether `pg_statistic` (`pg_stats`) contains rows for a non-empty table (`missing_pg_stats`).
     2. Ratio of `n_mod_since_analyze` to table row scale (`high_mod_since_analyze_ratio`).
-    3. Divergence between `pg_class.reltuples` and `pg_stat_user_tables.n_live_tup` once `pgstat` has recorded activity on the database (`reltuples_live_tup_divergence`).
+    3. Divergence between `pg_class.reltuples` and the **measured** live tuple count from `pgstattuple_approx` (`reltuples_measured_divergence`; `divergence_basis` reports `pgstattuple_approx` or `unavailable`).
+  - **Why signal 3 never uses `n_live_tup`**: pgstat counters are not copied by `CREATE DATABASE ... TEMPLATE`, so on a clone `n_live_tup` is only a delta since cloning and UPDATE never increments it. Reproduced live: after `UPDATE` of 10 rows in a 50-row table the counters read `reltuples=50, n_live_tup=0, n_dead_tup=10`, which a counter-based check reports as 100% divergence. When `pgstattuple_approx` is unavailable the signal is skipped, not guessed. For the same reason `dead_tuple_pct` prefers the measured value and reports `dead_tuple_pct_source`.
 
 ---
 
@@ -200,9 +203,11 @@ To prevent confounding variables when attributing gains to tool-design principle
 | **A (Full)** | 7 coarse tools | Enabled | Enabled (`4.5k` summary / `16k` full) | Full ergonomic design |
 | **B (-Hints)** | 7 coarse tools | **Disabled** (raw `error_code` + `message` only) | Enabled | Isolates impact of actionable error recovery |
 | **C (-Budget)** | 7 coarse tools | Enabled | **Disabled** (uncapped output, full raw SQL/lists) | Isolates impact of context budgeting & pagination |
-| **D (-Coarse)** | **13 fine-grained single-aspect tools** (reusing A's helpers & distilled plans; union == A) | Enabled | Enabled | Isolates impact of coarse semantic tool merging |
+| **D (-Coarse)** | **13 fine-grained single-aspect tools** (reusing A's helpers & distilled plans; union == A; descriptions carry A's full WHEN TO USE / WHEN NOT TO USE guidance) | Enabled | Enabled | Isolates impact of coarse semantic tool merging |
 | **E (Community Baseline)** | **Single `execute_sql` tool** | Standard SQL error | **50,000-char safety fallback truncation** | Mirrors community single-query Postgres MCPs; disclosed in `README.md` |
 | **F (Optional External)** | External `postgres-mcp` | Upstream default | Upstream default | Head-to-head comparison with established OSS server |
+
+**Tool-description parity (A vs D)**: tool descriptions are part of the treatment. Profile D's 13 descriptions must carry every agent-guidance concept present in Profile A's 7 descriptions (WHEN TO USE / WHEN NOT TO USE, degradation priority, `auto_sample` / `fallback_generic`, "ALWAYS call before recommending `fix_type='index'` / `fix_type='rewrite'`", read-only restrictions), split across the finer tools and referring only to tools that exist in D. Enforced by `test_profile_d_descriptions_carry_profile_a_guidance`; otherwise D would differ from A in both granularity and description quality.
 
 ### 5.3 Statistical Reporting & Cost Accounting
 - Each `(model, profile, scenario)` is evaluated over $K = 3$ independent isolated runs.

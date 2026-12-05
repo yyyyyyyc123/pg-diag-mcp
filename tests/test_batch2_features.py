@@ -574,17 +574,44 @@ def test_three_signal_stale_stats_without_last_analyze_and_25006_guidance() -> N
     assert s2["stats_potentially_stale"] is True
     assert "high_mod_since_analyze_ratio" in s2["stale_stats_signals"]
 
-    # Signal 3: reltuples vs n_live_tup divergence
+    # Signal 3: reltuples vs MEASURED (pgstattuple_approx) live tuple divergence
     s3 = assess_stats_freshness(
         has_pg_stats=True,
         planner_relpages=1500,
         planner_est_rows=1_000,
-        n_live_tup=50_000,
+        n_live_tup=0,
         n_dead_tup=0,
         n_mod_since_analyze=50,
+        measured_live_tuples=50_000,
     )
     assert s3["stats_potentially_stale"] is True
-    assert "reltuples_live_tup_divergence" in s3["stale_stats_signals"]
+    assert "reltuples_measured_divergence" in s3["stale_stats_signals"]
+    assert s3["divergence_basis"] == "pgstattuple_approx"
+
+    # Regression (reproduced on a live clone): UPDATE-only bloat setup leaves n_live_tup=0
+    # while reltuples=50 and n_dead_tup=10. Counters are clone deltas, so this must NOT be
+    # reported as stale statistics — neither without a measurement nor with one.
+    upd_no_probe = assess_stats_freshness(
+        has_pg_stats=True,
+        planner_relpages=1,
+        planner_est_rows=50_000,
+        n_live_tup=0,
+        n_dead_tup=10_000,
+        n_mod_since_analyze=10_000,
+        measured_live_tuples=None,
+    )
+    assert "reltuples_measured_divergence" not in upd_no_probe["stale_stats_signals"]
+    assert upd_no_probe["divergence_basis"] == "unavailable"
+    upd_probe = assess_stats_freshness(
+        has_pg_stats=True,
+        planner_relpages=1,
+        planner_est_rows=50_000,
+        n_live_tup=0,
+        n_dead_tup=10_000,
+        n_mod_since_analyze=0,
+        measured_live_tuples=50_000,
+    )
+    assert upd_probe["stale_stats_signals"] == []
 
     # SQLSTATE 25006 points agent to submit_diagnosis
     ro_err = psycopg.errors.ReadOnlySqlTransaction(
@@ -593,3 +620,109 @@ def test_three_signal_stale_stats_without_last_analyze_and_25006_guidance() -> N
     ro_err.sqlstate = "25006"  # type: ignore[attr-defined]
     mapped = map_pg_exception(ro_err)
     assert "submit_diagnosis" in mapped.next_action
+
+
+# Agent-guidance concepts that Profile A's tool descriptions carry. Profile D must carry the
+# same guidance (split across its finer tools) so that A vs D differs ONLY in tool granularity.
+_GUIDANCE_PHRASES = (
+    "DEGRADATION PRIORITY",
+    "auto_explain",
+    "pg_stat_activity",
+    "pg_read_all_stats",
+    "track_activity_query_size",
+    "fallback_generic",
+    "plans_differ",
+    "most_common_vals",
+    "GENERIC_PLAN",
+    "Do NOT expect pre-computed root causes",
+    "ALWAYS call before recommending `fix_type='index'`",
+    "max 3 indexes allowed",
+    "ALWAYS call before recommending `fix_type='rewrite'`",
+    "trim_scale()",
+    "indicative_only",
+    "Never pass DDL, DML, or maintenance SQL",
+    "Never pass `CREATE INDEX`, `VACUUM`, `ANALYZE`, or `EXPLAIN ...` wrapper keywords",
+    "virtual indexes have no physical pages",
+    "Call ONCE at the start of a diagnostic session",
+)
+
+
+def _tool_descriptions(profile: str) -> dict[str, str]:
+    cfg = ServerConfig(dsn="postgresql://localhost/db", ablation_profile=profile)  # type: ignore[arg-type]
+    tools = asyncio.run(create_mcp_server(cfg).list_tools())
+    return {t.name: " ".join((t.description or "").split()) for t in tools}
+
+
+def test_profile_d_descriptions_carry_profile_a_guidance() -> None:
+    """Regression: D's one-line descriptions previously dropped every WHEN TO USE / hint block."""
+    a_desc = _tool_descriptions("A")
+    d_desc = _tool_descriptions("D")
+    a_all = " ".join(a_desc.values())
+    d_all = " ".join(d_desc.values())
+
+    for phrase in _GUIDANCE_PHRASES:
+        norm = " ".join(phrase.split())
+        assert norm in a_all, f"guidance phrase missing from Profile A: {phrase!r}"
+        assert norm in d_all, f"Profile A guidance not carried into Profile D: {phrase!r}"
+
+    for profile_desc in (a_desc, d_desc):
+        for name, desc in profile_desc.items():
+            assert "WHEN TO USE:" in desc, f"{name} lacks WHEN TO USE"
+            assert "WHEN NOT TO USE:" in desc, f"{name} lacks WHEN NOT TO USE"
+
+    # D descriptions must only reference tools that actually exist in Profile D
+    for a_only in ("get_query_context", "inspect_table", "compare_queries", "db_overview"):
+        assert f"`{a_only}`" not in d_all, f"Profile D description references A-only tool {a_only}"
+
+
+def test_budget_reports_truncated_paths_and_never_breaks_reusable_or_essential_fields() -> None:
+    from pg_diag_mcp.budget import finalize_response
+
+    budget = 900
+    cfg = ServerConfig(
+        dsn="postgresql://localhost/db",
+        ablation_profile="A",
+        summary_char_budget=budget,
+    )
+    long_ddl = "CREATE INDEX ON orders (user_id, created_at DESC, status, merchant_id) " + "x" * 40
+    hash_a = "a" * 64
+    payload = {
+        "equivalence": {
+            "results_identical": True,
+            "original_multiset_hash": hash_a,
+            "rewritten_multiset_hash": hash_a,
+        },
+        "cost_comparison": {"before_total_cost": 100.0, "after_total_cost": 1.0},
+        "candidate_indexes": [{"ddl": long_ddl, "hypo_index_name": "<13371>btree_orders_" + "y" * 30}],
+        "plan": {"compact_tree": [{"node": "Seq Scan", "filter": "z" * 120} for _ in range(30)]},
+        "original": {"compact_tree": [{"node": "Index Scan", "detail": "w" * 120} for _ in range(30)]},
+        "notes": "n" * 3000,
+    }
+    out = finalize_response(payload, detail="summary", config=cfg)
+    serialized = json.dumps(out, ensure_ascii=False, separators=(",", ":"), default=str)
+
+    assert json.loads(serialized)["ok"] is True
+    assert len(serialized) <= budget
+    assert out["truncated"] is True
+    # The agent is told exactly which fields were trimmed and how to get them back
+    assert "plan.compact_tree" in out["truncated_paths"]
+    assert "detail='full'" in out["truncation_hint"]
+    # Verbatim-reuse values are never shortened
+    assert out["candidate_indexes"][0]["ddl"] == long_ddl
+    assert out["equivalence"]["original_multiset_hash"] == hash_a
+    # Conclusion sections survive the final structural safeguard
+    assert out["equivalence"]["results_identical"] is True
+    assert out["cost_comparison"]["after_total_cost"] == 1.0
+
+    # Even an absurdly small budget keeps the conclusion (budget may be exceeded instead)
+    cfg_tiny = ServerConfig(
+        dsn="postgresql://localhost/db", ablation_profile="A", summary_char_budget=120
+    )
+    tiny = finalize_response(payload, detail="summary", config=cfg_tiny)
+    assert tiny["equivalence"]["results_identical"] is True
+    assert "cost_comparison" in tiny
+    assert tiny["truncated"] is True
+
+    # No trimming -> no noise fields
+    small = finalize_response({"equivalence": {"results_identical": False}}, detail="summary", config=cfg)
+    assert "truncated_paths" not in small and "truncation_hint" not in small

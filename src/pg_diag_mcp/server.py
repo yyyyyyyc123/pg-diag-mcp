@@ -552,17 +552,44 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
 
     @mcp.tool()
     def get_server_and_settings(detail: DetailLevel = "summary") -> str:
-        """Return PostgreSQL version, extension readiness, and key planner/vacuum settings."""
+        """Return PostgreSQL version, extensions (`pg_stat_statements`, `hypopg`, `pgstattuple`),
+        and key planner/vacuum settings.
+
+        WHEN TO USE:
+        - Call ONCE at the start of a diagnostic session when you do not yet know the PG version
+          or installed extensions.
+
+        WHEN NOT TO USE:
+        - Do NOT call repeatedly, and do NOT use this to inspect a known table (use
+          `get_table_schema` / `get_table_indexes` / `get_table_size_and_health` instead).
+        """
         return _to_json_text(svc.get_server_and_settings(detail=detail))
 
     @mcp.tool()
     def get_database_metrics(detail: DetailLevel = "summary") -> str:
-        """Return database size, cache hit percentage, temp files, deadlocks, and unused index count."""
+        """Return database size, cache hit percentage, temp files, deadlocks, and unused index count.
+
+        WHEN TO USE:
+        - Call ONCE at the start of a diagnostic session to understand overall database health.
+
+        WHEN NOT TO USE:
+        - Do NOT call repeatedly; it does not describe any individual query or table.
+        """
         return _to_json_text(svc.get_database_metrics(detail=detail))
 
     @mcp.tool()
     def list_tables_health(detail: DetailLevel = "summary") -> str:
-        """Return top user tables (with selective `pgstattuple_approx` bloat) and tables needing attention."""
+        """Return top user tables (with `pgstattuple_approx` bloat on the largest tables or
+        dead-tuple tables) and tables flagged by 3-signal stale-statistics anomalies.
+
+        WHEN TO USE:
+        - Call ONCE at the start of a diagnostic session when you do not yet know the overall
+          schema/health state.
+
+        WHEN NOT TO USE:
+        - Do NOT call repeatedly, and do NOT use this to inspect column definitions or index
+          expressions of a known table (use `get_table_schema` / `get_table_indexes` instead).
+        """
         return _to_json_text(svc.list_tables_health(detail=detail))
 
     @mcp.tool()
@@ -574,7 +601,23 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
         include_system: bool = False,
         detail: DetailLevel = "summary",
     ) -> str:
-        """Fetch paginated slow queries from `pg_stat_statements` with stable `query_id` handles."""
+        """Fetch paginated slow queries from `pg_stat_statements` with stable `query_id` handles.
+
+        DEGRADATION PRIORITY (when `pg_stat_statements` is unavailable):
+        1. User-provided SQL -> pass `sql=...` directly to `parse_query_targets` / `explain_query`.
+        2. `auto_explain` or slow query logs (`log_min_duration_statement`).
+        3. `pg_stat_activity` live snapshot (limitations: instantaneous snapshot misses finished
+           slow queries and cumulative frequent queries, truncates SQL at `track_activity_query_size`,
+           and requires `pg_read_all_stats` privilege).
+
+        WHEN TO USE:
+        - When the user has NOT given you a specific slow SQL query and asks you to discover
+          top database bottlenecks.
+
+        WHEN NOT TO USE:
+        - Do NOT call when you already have the target slow SQL text — go straight to
+          `parse_query_targets(sql=...)`.
+        """
         return _to_json_text(
             svc._safe_call(
                 fg_find_slow_queries,
@@ -596,7 +639,19 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
         auto_sample: bool = False,
         detail: DetailLevel = "summary",
     ) -> str:
-        """Resolve `sql` or `query_id`, extract `$n` placeholders, and list referenced base tables."""
+        """Resolve `sql` or `query_id`, extract `$n` placeholders, and list referenced base tables.
+
+        WHEN TO USE:
+        - Your primary starting tool whenever you have a specific `sql` or `query_id` to diagnose:
+          follow up with `explain_query` and the per-table tools (`get_table_schema`,
+          `get_table_indexes`, `get_table_size_and_health`, `get_table_column_stats`).
+
+        WHEN NOT TO USE:
+        - Do NOT expect pre-computed root causes — these tools only report factual plan and
+          catalog evidence for your own reasoning.
+        - Do NOT use to test candidate fixes (use `simulate_indexes`, `check_query_equivalence`,
+          or `compare_query_plans` instead).
+        """
         return _to_json_text(
             svc.parse_query_targets(
                 sql=sql,
@@ -617,7 +672,25 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
         auto_sample: bool = False,
         detail: DetailLevel = "summary",
     ) -> str:
-        """Run distilled `EXPLAIN` (`generic`, `estimate`, `analyze`) with `params` and `auto_sample`."""
+        """Run a distilled `EXPLAIN` reporting exclusive per-node `BUFFERS`, hottest nodes,
+        large sequential scans, row-estimation mismatches, and disk spills (never raw PG JSON).
+
+        MODES & `auto_sample`:
+        - `generic`: PostgreSQL 16+ `EXPLAIN (GENERIC_PLAN)` for `$1, $2` queries without params.
+        - `estimate` / `analyze`: Planner-only cost or rolled-back execution with `BUFFERS`.
+        - `auto_sample=True`: Deterministically samples high-frequency (`most_common_vals`) and
+          low-frequency (`histogram_bounds` non-MCV) values from `pg_stats` (zero random sampling),
+          highlights `plans_differ` when skew flips the plan, and automatically falls back to
+          `GENERIC_PLAN` (`sampling: "fallback_generic"`) when `sqlglot` cannot map a parameter
+          to a column (`LIMIT $1`, `func($1)`, `IN (...)`).
+
+        WHEN TO USE:
+        - After `parse_query_targets`, to see the plan; when testing `$n` parameter skew via
+          `auto_sample=True` or re-explaining with explicit `params` (`mode='analyze'`).
+
+        WHEN NOT TO USE:
+        - Never pass `CREATE INDEX`, `VACUUM`, `ANALYZE`, or `EXPLAIN ...` wrapper keywords.
+        """
         return _to_json_text(
             svc._safe_call(
                 fg_explain_query,
@@ -636,7 +709,15 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
         schema_name: str = "public",
         detail: DetailLevel = "summary",
     ) -> str:
-        """Return column names, exact SQL data types, nullability, and defaults for a table."""
+        """Return column names, exact SQL data types, nullability, and defaults for a table.
+
+        WHEN TO USE:
+        - For every table referenced by the query you are diagnosing (e.g. to spot implicit
+          type casts between a column and the compared value).
+
+        WHEN NOT TO USE:
+        - Do NOT call redundantly for a table whose schema you already retrieved.
+        """
         return _to_json_text(
             svc.get_table_schema(table_name=table_name, schema_name=schema_name, detail=detail)
         )
@@ -647,7 +728,14 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
         schema_name: str = "public",
         detail: DetailLevel = "summary",
     ) -> str:
-        """Return index definitions, sizes, validity, and scan counts for a table."""
+        """Return existing index definitions, sizes, validity, and scan counts for a table.
+
+        WHEN TO USE:
+        - For every table referenced by the query, before proposing any new index.
+
+        WHEN NOT TO USE:
+        - Do NOT call redundantly for a table whose indexes you already retrieved.
+        """
         return _to_json_text(
             svc.get_table_indexes(table_name=table_name, schema_name=schema_name, detail=detail)
         )
@@ -658,7 +746,15 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
         schema_name: str = "public",
         detail: DetailLevel = "summary",
     ) -> str:
-        """Return heap/index sizes, `pgstattuple_approx` bloat, and 3-signal stale-stats indicators."""
+        """Return heap/index sizes, `pgstattuple_approx` dead-tuple bloat, and 3-signal
+        stale-stats indicators for a table.
+
+        WHEN TO USE:
+        - For every table referenced by the query, to check bloat and statistics freshness.
+
+        WHEN NOT TO USE:
+        - Do NOT call redundantly for a table whose health you already retrieved.
+        """
         return _to_json_text(
             svc.get_table_size_and_health(
                 table_name=table_name, schema_name=schema_name, detail=detail
@@ -671,7 +767,16 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
         schema_name: str = "public",
         detail: DetailLevel = "summary",
     ) -> str:
-        """Return `pg_stats` column cardinality, null fraction, correlation, and MCV previews."""
+        """Return `pg_stats` column cardinality/skew, null fraction, and correlation
+        (`detail='full'` includes top MCVs).
+
+        WHEN TO USE:
+        - When you need `detail='full'` column value distributions (MCVs), e.g. to judge
+          selectivity or parameter skew.
+
+        WHEN NOT TO USE:
+        - Do NOT call redundantly with `detail='summary'` for a table you already retrieved.
+        """
         return _to_json_text(
             svc.get_table_column_stats(
                 table_name=table_name, schema_name=schema_name, detail=detail
@@ -685,7 +790,19 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
         params: list[Any] | None = None,
         detail: DetailLevel = "summary",
     ) -> str:
-        """Virtually create 1–3 candidate indexes via `hypopg` and compare distilled planner costs."""
+        """Virtually create 1–3 candidate indexes via `hypopg` on the same DB connection (zero
+        disk writes, zero locks) and compare before/after total cost, plan tree, chosen indexes,
+        and estimated added index byte size.
+
+        WHEN TO USE:
+        - ALWAYS call before recommending `fix_type='index'` (max 3 indexes allowed) to confirm
+          the planner selects your proposed index and keeps index byte overhead reasonable.
+
+        WHEN NOT TO USE:
+        - Cannot simulate `VACUUM` or `ANALYZE` maintenance fixes, and cannot run `EXPLAIN ANALYZE`
+          because virtual indexes have no physical pages (use `check_query_equivalence` and
+          `compare_query_plans` for SQL rewrites).
+        """
         return _to_json_text(
             svc._safe_call(
                 fg_simulate_indexes,
@@ -703,7 +820,17 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
         params: list[Any] | None = None,
         detail: DetailLevel = "summary",
     ) -> str:
-        """Verify multiset result equivalence (numeric value equality + float tolerance) of two SELECTs."""
+        """Execute `original_sql` and `rewritten_sql` inside one `REPEATABLE READ` read-only
+        transaction to verify multiset result equivalence (order-independent, numeric value
+        equality via `trim_scale()`, float tolerance).
+
+        WHEN TO USE:
+        - ALWAYS call before recommending `fix_type='rewrite'` to prove semantic equivalence
+          (and call `compare_query_plans` to prove measurable `shared_buffers` reduction).
+
+        WHEN NOT TO USE:
+        - Only accepts single read-only `SELECT` queries. Never pass DDL, DML, or maintenance SQL.
+        """
         return _to_json_text(
             svc.check_query_equivalence(
                 original_sql=original_sql,
@@ -720,7 +847,17 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
         params: list[Any] | None = None,
         detail: DetailLevel = "summary",
     ) -> str:
-        """Compare warmed `EXPLAIN (ANALYZE, BUFFERS)` plans and `shared_buffers` delta of two SELECTs."""
+        """Compare warmed `EXPLAIN (ANALYZE, BUFFERS)` plans of `original_sql` and
+        `rewritten_sql`: `BUFFERS` reduction (`shared_buffers` is the primary metric;
+        `wall_time_speedup_x` is warmed and marked `indicative_only`).
+
+        WHEN TO USE:
+        - ALWAYS call before recommending `fix_type='rewrite'` to prove measurable
+          `shared_buffers` reduction (and call `check_query_equivalence` to prove equivalence).
+
+        WHEN NOT TO USE:
+        - Only accepts single read-only `SELECT` queries. Never pass DDL, DML, or maintenance SQL.
+        """
         return _to_json_text(
             svc.compare_query_plans(
                 original_sql=original_sql,
