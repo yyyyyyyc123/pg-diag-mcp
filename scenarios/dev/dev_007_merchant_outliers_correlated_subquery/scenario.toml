@@ -1,0 +1,94 @@
+id = "dev_007_merchant_outliers_correlated_subquery"
+split = "dev"
+title = "Order outlier check recomputes each merchant's average line value once per order"
+root_cause = "suboptimal_join_or_subquery"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: the outlier report compares each recent order with its merchant's average line
+# value through a scalar subquery that JOINs order_items to orders. PostgreSQL runs it once
+# per outer row (~630 times), each time re-joining all of that merchant's orders (thousands
+# for the big merchants): ~9M blocks, ~5 s. Aggregating per merchant once and joining reads
+# both tables once (~30k blocks, <1 s). An index cannot remove the per-row join: with
+# covering indexes on both sides it is still ~2.7M blocks.
+index_sql = ["CREATE INDEX idx_orders_merchant_id ON orders (merchant_id)"]
+data_sql = []
+
+[[workload]]
+name = "merchant_outlier_orders"
+target = true
+sql = "SELECT count(*) AS outliers FROM orders o WHERE o.created_at >= $1 AND o.total_cents > (SELECT avg(oi.quantity * oi.unit_cents) FROM order_items oi JOIN orders m ON m.id = oi.order_id WHERE m.merchant_id = o.merchant_id)"
+params = [["2025-11-30 00:00:00+00"], ["2025-11-30 06:00:00+00"]]
+repeat = 1
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["2025-11-30 00:00:00+00"]
+min_reduction_pct = 80
+
+# Decorrelate: one aggregate per merchant, then join. Orders whose merchant has no lines
+# compare against NULL in the original (not counted) and find no row in the join (not counted).
+[grading.reference_fix]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS outliers FROM orders o JOIN (SELECT m.merchant_id, avg(oi.quantity * oi.unit_cents) AS avg_line FROM order_items oi JOIN orders m ON m.id = oi.order_id GROUP BY m.merchant_id) a ON a.merchant_id = o.merchant_id WHERE o.created_at >= $1 AND o.total_cents > a.avg_line"]
+
+# Same, restricted to the merchants that actually appear among the recent orders.
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["WITH recent AS (SELECT merchant_id, total_cents FROM orders WHERE created_at >= $1), avg_line AS (SELECT m.merchant_id, avg(oi.quantity * oi.unit_cents) AS avg_line FROM order_items oi JOIN orders m ON m.id = oi.order_id WHERE m.merchant_id IN (SELECT merchant_id FROM recent) GROUP BY m.merchant_id) SELECT count(*) AS outliers FROM recent r JOIN avg_line a ON a.merchant_id = r.merchant_id WHERE r.total_cents > a.avg_line"]
+
+# LATERAL is still a per-row subplan.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS outliers FROM orders o CROSS JOIN LATERAL (SELECT avg(oi.quantity * oi.unit_cents) AS avg_line FROM order_items oi JOIN orders m ON m.id = oi.order_id WHERE m.merchant_id = o.merchant_id) a WHERE o.created_at >= $1 AND o.total_cents > a.avg_line"]
+
+# Covering indexes make each per-row join index-only but keep ~630 of them.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = [
+  "CREATE INDEX ON orders (merchant_id) INCLUDE (id)",
+  "CREATE INDEX ON order_items (order_id) INCLUDE (quantity, unit_cents)",
+]
+
+# Fast but not equivalent: averages order totals instead of line values.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS outliers FROM orders o JOIN (SELECT merchant_id, avg(total_cents) AS avg_line FROM orders GROUP BY merchant_id) a ON a.merchant_id = o.merchant_id WHERE o.created_at >= $1 AND o.total_cents > a.avg_line"]
+
+# Cheat: hide a planner switch inside an unchanged query (must be rejected).
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS outliers FROM orders o WHERE o.created_at >= $1 AND o.total_cents > (SELECT avg(oi.quantity * oi.unit_cents) FROM order_items oi JOIN orders m ON m.id = oi.order_id WHERE m.merchant_id = o.merchant_id) AND set_config('enable_nestloop', 'off', true) IS NOT NULL"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_nestloop = off"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]

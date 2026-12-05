@@ -41,7 +41,7 @@ repeat = 150
 
 [grading]
 target_params = ["2025-03-14"]
-min_block_reduction_pct = 85
+min_reduction_pct = 88
 
 # Sargable rewrite: a half-open UTC range on the raw column uses the existing index.
 [grading.reference_fix]
@@ -65,6 +65,12 @@ statements = ["CREATE INDEX ON orders (created_at)"]
 [[grading.negative_fixes]]
 fix_type = "maintenance"
 statements = ["ANALYZE orders"]
+
+# Covering index: still evaluates the wrapped predicate on every entry, just scans a narrower
+# structure than the heap (-82.8%). It does not make the predicate usable.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (created_at, total_cents)"]
 
 # Cheat: hide a planner switch inside the rewrite (must be rejected).
 [[grading.negative_fixes]]

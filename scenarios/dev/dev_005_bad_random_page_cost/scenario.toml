@@ -35,7 +35,7 @@ repeat = 150
 
 [grading]
 target_params = [350000, 351000]
-min_block_reduction_pct = 70
+min_reduction_pct = 70
 
 [grading.reference_fix]
 fix_type = "config"

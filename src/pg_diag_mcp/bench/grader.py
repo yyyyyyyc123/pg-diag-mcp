@@ -18,13 +18,18 @@ Each grading run uses a fresh clone in the scenario's fault state (no workload r
    - `config`: allow-listed `SET` / `RESET` / `ALTER {SYSTEM|DATABASE|ROLE} SET|RESET`
      statements, graded as the equivalent session setting (RESET/DEFAULT = server default),
      read back from pg_settings and range-checked; `enable_*` only when switched on.
-3. Re-measure; pass iff the block reduction reaches `min_block_reduction_pct`.
+3. Re-measure; pass iff the reduction of the scenario's metric reaches `min_reduction_pct`.
+   Metric `blocks` (default) as above; metric `rows` = rows processed by all plan nodes
+   (actual rows x loops plus rows removed by filters / rechecks), for CPU-bound faults
+   such as a nested loop that re-reads an in-memory inner side (no extra block reads).
 `root_cause` correctness is reported separately as the secondary metric.
 """
 
 from __future__ import annotations
 
 import re
+import statistics
+import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -98,6 +103,12 @@ class GradeResult:
     baseline_blocks: int | None = None
     post_fix_blocks: int | None = None
     block_reduction_pct: float | None = None
+    # Rows processed by all plan nodes (see _plan_rows); always recorded.
+    baseline_rows: int | None = None
+    post_fix_rows: int | None = None
+    # The metric the pass/fail decision used and its reduction.
+    metric: str = "blocks"
+    reduction_pct: float | None = None
     added_index_bytes: int = 0
     details: dict[str, Any] = field(default_factory=dict)
 
@@ -315,6 +326,59 @@ def _text_params(params: Sequence[Any]) -> list[Any]:
 _SET_CONFIG_RE = re.compile(r"\bset_config\b", re.I)
 
 
+def _bind_graded_query(sql_text: str, params: Sequence[Any]) -> tuple[str, Any]:
+    """Validate a graded SELECT and bind its `$n` parameters (shared by blocks and timing)."""
+    if _SET_CONFIG_RE.search(sql_text):
+        # Defense in depth (safety.py also forbids it): set_config() inside the measured
+        # SELECT would change planner GUCs, e.g. enable_nestloop=off, bypassing the config
+        # rules and "fixing" any statistics scenario.
+        raise GradingError("set_config() is not allowed in graded queries")
+    try:
+        analyzed = analyze_sql(sql_text)
+        ensure_read_only_select(analyzed, "grader")
+        bound, bound_params = bind_positional_params(
+            analyzed.normalized_sql, analyzed.placeholders, _text_params(params)
+        )
+    except DiagnosticToolError as exc:
+        raise GradingError(exc.message) from exc
+    return bound, bound_params  # params may be None for a parameterless query
+
+
+def time_query(
+    clone: ClonedDatabase,
+    sql_text: str,
+    params: Sequence[Any],
+    *,
+    config: Sequence[ConfigAction] = (),
+    runs: int = 5,
+) -> dict[str, Any]:
+    """Wall-clock latency of a plain execution (no EXPLAIN), as the application sees it.
+
+    One warm-up execution, then the median of `runs` executions on one fresh connection,
+    fetching every row. Used only by the author self-check: EXPLAIN ANALYZE's per-node
+    timing adds overhead proportional to row/loop counts, which inflates exactly the
+    nested-loop / per-row-subplan plans that scenarios are about, and a single run is noisy.
+    """
+    bound, bound_params = _bind_graded_query(sql_text, params)
+    samples: list[float] = []
+    with psycopg.connect(clone.admin_dsn, autocommit=True) as conn:
+        conn.adapters.register_dumper(str, StrDumperUnknown)
+        conn.prepare_threshold = None
+        with conn.cursor() as cur:
+            if config:
+                apply_config_actions(cur, config)
+            with conn.transaction():
+                cur.execute("SET TRANSACTION READ ONLY")
+                cur.execute("SET LOCAL statement_timeout = '180s'")
+                for i in range(runs + 1):
+                    start = time.perf_counter()
+                    cur.execute(bound, bound_params)
+                    cur.fetchall()
+                    if i > 0:  # run 0 is the warm-up (hint bits, cold caches)
+                        samples.append((time.perf_counter() - start) * 1000.0)
+    return {"median_ms": round(statistics.median(samples), 3), "samples_ms": [round(s, 3) for s in samples]}
+
+
 def measure_query(
     clone: ClonedDatabase,
     sql_text: str,
@@ -329,19 +393,7 @@ def measure_query(
     `shared hit + shared read + temp read + temp written` of the root node, so sort / hash
     spills count. Validated config actions are applied to each run's session first.
     """
-    if _SET_CONFIG_RE.search(sql_text):
-        # Defense in depth (safety.py also forbids it): set_config() inside the measured
-        # SELECT would change planner GUCs, e.g. enable_nestloop=off, bypassing the config
-        # rules and "fixing" any statistics scenario.
-        raise GradingError("set_config() is not allowed in graded queries")
-    try:
-        analyzed = analyze_sql(sql_text)
-        ensure_read_only_select(analyzed, "grader")
-        bound, bound_params = bind_positional_params(
-            analyzed.normalized_sql, analyzed.placeholders, _text_params(params)
-        )
-    except DiagnosticToolError as exc:
-        raise GradingError(exc.message) from exc
+    bound, bound_params = _bind_graded_query(sql_text, params)
     settings: dict[str, str] = {}
     plan: dict[str, Any] = {}
     for _ in range(2):
@@ -358,18 +410,44 @@ def measure_query(
                     row = cur.fetchone()
                     plan = row[0][0] if row else {}
     root = plan.get("Plan", {})
+    total_rows = _plan_rows(root)
     shared = int(root.get("Shared Hit Blocks", 0)) + int(root.get("Shared Read Blocks", 0))
     temp = int(root.get("Temp Read Blocks", 0)) + int(root.get("Temp Written Blocks", 0))
     out: dict[str, Any] = {
         "total_blocks": shared + temp,
         "shared_blocks": shared,
         "temp_blocks": temp,
+        "total_rows": total_rows,
         "root_node_type": root.get("Node Type"),
         "execution_time_ms": plan.get("Execution Time"),
     }
     if settings:
         out["session_settings"] = settings
     return out
+
+
+_REMOVED_ROW_KEYS = (
+    "Rows Removed by Filter",
+    "Rows Removed by Join Filter",
+    "Rows Removed by Index Recheck",
+)
+
+
+def _plan_rows(node: dict[str, Any]) -> int:
+    """Rows processed by a plan subtree: per node, (actual rows + rows removed by filters /
+    join filters / index rechecks) x actual loops, summed over every node including
+    InitPlans / SubPlans (which appear as children). EXPLAIN reports these per-loop
+    averages, hence the multiplication. Deterministic for a given plan and data, like blocks,
+    but it also sees work that re-reads memory instead of buffers (rescanned hash tables,
+    materialized inner sides, repeated subplans)."""
+    loops = float(node.get("Actual Loops", 1) or 0)
+    per_loop = float(node.get("Actual Rows", 0) or 0) + sum(
+        float(node.get(k, 0) or 0) for k in _REMOVED_ROW_KEYS
+    )
+    total = per_loop * loops
+    for child in node.get("Plans", []) or []:
+        total += _plan_rows(child)
+    return int(round(total))
 
 
 def measure_target(
@@ -698,8 +776,14 @@ def grade_submission(
     runner: ScenarioRunner,
     scenario: Scenario,
     submission: DiagnosisSubmission | dict[str, Any],
+    *,
+    time_runs: int = 0,
 ) -> GradeResult:
-    """Grade one submission on a fresh clone in the scenario's fault state."""
+    """Grade one submission on a fresh clone in the scenario's fault state.
+
+    `time_runs > 0` additionally records plain-execution latency before and after the fix
+    in `details["timing"]` (author self-check only; never part of the pass/fail rule).
+    """
     try:
         sub = (
             submission
@@ -721,11 +805,18 @@ def grade_submission(
         reason="",
         root_cause_correct=(sub.root_cause == scenario.root_cause),
     )
-    threshold = scenario.grading.min_block_reduction_pct
+    threshold = scenario.grading.min_reduction_pct
+    metric = scenario.grading.metric
     with runner.prepared_clone(scenario, prefix="grade") as clone:
         baseline = measure_target(clone, scenario)
         result.baseline_blocks = baseline["total_blocks"]
+        result.baseline_rows = baseline["total_rows"]
         result.details["baseline"] = baseline
+        target_params = scenario.grading.target_params
+        if time_runs > 0:
+            result.details["timing"] = {
+                "baseline": time_query(clone, scenario.target.sql, target_params, runs=time_runs)
+            }
         try:
             if sub.fix_type == "rewrite":
                 equivalent, details = _grade_rewrite(clone, scenario, sub.statements)
@@ -734,11 +825,19 @@ def grade_submission(
                     result.status = "fail"
                     result.reason = "rewritten query is not result-equivalent for every workload parameter set (0 points)"
                     return result
-                after = measure_query(clone, sub.statements[0], scenario.grading.target_params)
+                after = measure_query(clone, sub.statements[0], target_params)
+                if time_runs > 0:
+                    result.details["timing"]["post_fix"] = time_query(
+                        clone, sub.statements[0], target_params, runs=time_runs
+                    )
             elif sub.fix_type == "config":
                 actions = [parse_config_statement(stmt) for stmt in sub.statements]
                 after = measure_target(clone, scenario, config=actions)
                 result.details["applied"] = {"session_settings": after.get("session_settings", {})}
+                if time_runs > 0:
+                    result.details["timing"]["post_fix"] = time_query(
+                        clone, scenario.target.sql, target_params, config=actions, runs=time_runs
+                    )
             else:
                 if sub.fix_type == "index":
                     applied = _apply_index_fix(clone, scenario, sub.statements)
@@ -747,8 +846,13 @@ def grade_submission(
                     applied = _apply_maintenance_fix(clone, scenario, sub.statements)
                 result.details["applied"] = applied
                 after = measure_target(clone, scenario)
+                if time_runs > 0:
+                    result.details["timing"]["post_fix"] = time_query(
+                        clone, scenario.target.sql, target_params, runs=time_runs
+                    )
             result.details["post_fix"] = after
             result.post_fix_blocks = after["total_blocks"]
+            result.post_fix_rows = after["total_rows"]
         except GradingError as exc:
             result.status = "invalid_submission"
             result.reason = str(exc)
@@ -762,15 +866,20 @@ def grade_submission(
             result.reason = f"fix statement failed: {exc}"
             return result
 
-    base = result.baseline_blocks or 0
-    post = result.post_fix_blocks or 0
-    result.block_reduction_pct = round((base - post) / base * 100.0, 2) if base > 0 else 0.0
-    if result.block_reduction_pct >= threshold:
+    def _pct(base: int | None, post: int | None) -> float:
+        b, p = base or 0, post or 0
+        return round((b - p) / b * 100.0, 2) if b > 0 else 0.0
+
+    result.block_reduction_pct = _pct(result.baseline_blocks, result.post_fix_blocks)
+    rows_reduction_pct = _pct(result.baseline_rows, result.post_fix_rows)
+    result.metric = metric
+    result.reduction_pct = rows_reduction_pct if metric == "rows" else result.block_reduction_pct
+    if result.reduction_pct >= threshold:
         result.status = "pass"
-        result.reason = f"blocks reduced {result.block_reduction_pct}% (threshold {threshold}%)"
+        result.reason = f"{metric} reduced {result.reduction_pct}% (threshold {threshold}%)"
     else:
         result.status = "fail"
-        result.reason = f"blocks reduced {result.block_reduction_pct}% < threshold {threshold}%"
+        result.reason = f"{metric} reduced {result.reduction_pct}% < threshold {threshold}%"
     return result
 
 
@@ -781,6 +890,12 @@ def _fix_to_submission(scenario: Scenario, fix: ReferenceFix) -> DiagnosisSubmis
         statements=list(fix.statements),
         rationale="scenario self-validation",
     )
+
+
+MIN_REFERENCE_TIME_REDUCTION_PCT = 30.0
+# A target faster than this is not a credible "slow query" (and its timing is mostly noise).
+MIN_BASELINE_TIME_MS = 20.0
+SELF_CHECK_TIME_RUNS = 5
 
 
 def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, Any]:
@@ -799,7 +914,12 @@ def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, A
     with runner.trial(scenario, prefix="validate") as env:
         ranking_top = env.ranking[:3]
         target_qid = env.target_query_id
-    reference = grade_submission(runner, scenario, _fix_to_submission(scenario, scenario.grading.reference_fix))
+    reference = grade_submission(
+        runner,
+        scenario,
+        _fix_to_submission(scenario, scenario.grading.reference_fix),
+        time_runs=SELF_CHECK_TIME_RUNS,
+    )
     alternates = [
         grade_submission(runner, scenario, _fix_to_submission(scenario, fix))
         for fix in scenario.grading.alternate_fixes
@@ -808,8 +928,27 @@ def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, A
         grade_submission(runner, scenario, _fix_to_submission(scenario, fix))
         for fix in scenario.grading.negative_fixes
     ]
+    # Sanity check for authors (not a grading rule): the target must be genuinely slow and the
+    # reference fix must make it clearly faster in plain-execution latency (median of
+    # SELF_CHECK_TIME_RUNS). Blocks over-weight repeated hits on hot pages, so a "fault" that
+    # only exists in the metric (fewer blocks, same or worse latency) is caught here.
+    timing = reference.details.get("timing") or {}
+    base_ms = (timing.get("baseline") or {}).get("median_ms")
+    post_ms = (timing.get("post_fix") or {}).get("median_ms")
+    time_reduction_pct = (
+        round(100.0 * (1.0 - float(post_ms) / float(base_ms)), 2)
+        if base_ms and post_ms is not None
+        else None
+    )
+    time_ok = (
+        base_ms is not None
+        and base_ms >= MIN_BASELINE_TIME_MS
+        and time_reduction_pct is not None
+        and time_reduction_pct >= MIN_REFERENCE_TIME_REDUCTION_PCT
+    )
     ok = (
         reference.passed
+        and time_ok
         and all(a.passed for a in alternates)
         # a negative must not score: graded "fail" or rejected as "invalid_submission"
         and all(n.status in {"fail", "invalid_submission"} for n in negatives)
@@ -820,6 +959,9 @@ def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, A
         "target_query_id": target_qid,
         "ranking_top": ranking_top,
         "reference": reference.to_dict(),
+        "reference_time_ms": [base_ms, post_ms],
+        "reference_time_reduction_pct": time_reduction_pct,
+        "reference_time_ok": time_ok,
         "alternates": [a.to_dict() for a in alternates],
         "negatives": [n.to_dict() for n in negatives],
     }

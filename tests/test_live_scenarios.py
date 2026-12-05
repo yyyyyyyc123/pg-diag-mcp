@@ -185,20 +185,20 @@ def test_analyze_without_post_stats_is_ungradable_not_a_crash(
 ) -> None:
     import dataclasses
 
-    base = _scenario("dev_002_products_heap_bloat")
+    base = _scenario("dev_002_orders_failed_import_bloat")
     # The committed scenario now grades VACUUM FULL ANALYZE normally ...
     ok = grade_submission(
-        runner, base, _sub("table_or_index_bloat", "maintenance", "VACUUM FULL ANALYZE products")
+        runner, base, _sub("table_or_index_bloat", "maintenance", "VACUUM FULL ANALYZE orders")
     )
     assert ok.status == "pass", ok.reason
-    assert ok.details["applied"]["executed"] == ["VACUUM (FULL) products"]
+    assert ok.details["applied"]["executed"] == ["VACUUM (FULL) orders"]
     # ... and a scenario lacking the file reports `ungradable` instead of raising.
     missing = dataclasses.replace(
         base,
         grading=dataclasses.replace(base.grading, post_analyze_stats=tmp_path / "nope.json"),
     )
     res = grade_submission(
-        runner, missing, _sub("table_or_index_bloat", "maintenance", "VACUUM FULL ANALYZE products")
+        runner, missing, _sub("table_or_index_bloat", "maintenance", "VACUUM FULL ANALYZE orders")
     )
     assert res.status == "ungradable" and "post_analyze_stats" in res.reason
     with pytest.raises(Exception, match="post_analyze_stats"):
@@ -245,10 +245,10 @@ def test_replay_connection_never_prepares_statements(runner: ScenarioRunner) -> 
         ("dev_003_orders_status_stale_stats",
          _sub("stale_or_missing_statistics", "maintenance", "ANALYZE orders (channel)"), "fail"),
         # CLUSTER rewrites the heap like VACUUM FULL; REINDEX does not shrink the heap
-        ("dev_002_products_heap_bloat",
-         _sub("table_or_index_bloat", "maintenance", "CLUSTER products USING products_pkey"), "pass"),
-        ("dev_002_products_heap_bloat",
-         _sub("table_or_index_bloat", "maintenance", "REINDEX TABLE products"), "fail"),
+        ("dev_002_orders_failed_import_bloat",
+         _sub("table_or_index_bloat", "maintenance", "CLUSTER orders USING orders_pkey"), "pass"),
+        ("dev_002_orders_failed_import_bloat",
+         _sub("table_or_index_bloat", "maintenance", "REINDEX TABLE orders"), "fail"),
         # index + ANALYZE on the missing-index scenario
         ("dev_001_orders_by_user_missing_index",
          _sub("missing_or_suboptimal_index", "index", "CREATE INDEX ON orders (user_id)"), "pass"),
@@ -267,16 +267,16 @@ def test_extended_maintenance_syntax_is_graded(
         "VACUUM FULL pg_database",  # shared catalog, bare name
         "REINDEX TABLE pg_authid",  # shared catalog, bare name
         "CLUSTER pg_class USING pg_class_oid_index",
-        "VACUUM FULL products, pg_class",  # one bad target poisons the whole submission
+        "VACUUM FULL orders, pg_class",  # one bad target poisons the whole submission
         "VACUUM FULL",  # database-wide rewrite of every catalog
-        "VACUUM (FULL --) products",
+        "VACUUM (FULL --) orders",
         "REINDEX TABLE no_such_table",
     ],
 )
 def test_maintenance_cannot_touch_system_or_shared_relations(
     runner: ScenarioRunner, statement: str
 ) -> None:
-    scenario = _scenario("dev_002_products_heap_bloat")
+    scenario = _scenario("dev_002_orders_failed_import_bloat")
     with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
         before = conn.execute(
             "SELECT relfilenode FROM pg_class WHERE relname = 'pg_database'"
@@ -342,7 +342,9 @@ def test_shared_role_deployment_gets_a_note(runner: ScenarioRunner) -> None:
 
 
 def test_repeated_compare_queries_do_not_raise_shared_role_note(runner: ScenarioRunner) -> None:
-    """Regression: 3 compare_queries on dev_003 used to out-weigh the 6-call workload."""
+    """Regression: a few compare_queries on a low-frequency scenario used to out-weigh the
+    whole workload and raise the shared-role note. Keep comparing until the agent's own
+    executions really exceed the workload time, and require no note at every step."""
     from pg_diag_mcp.config import ServerConfig
     from pg_diag_mcp.db import DatabaseManager
     from pg_diag_mcp.tools.query_comparator import run_compare_queries
@@ -351,9 +353,10 @@ def test_repeated_compare_queries_do_not_raise_shared_role_note(runner: Scenario
     scenario = _scenario("dev_003_orders_status_stale_stats")
     with runner.trial(scenario, prefix="it_noalarm") as env:
         db = DatabaseManager(ServerConfig(dsn=env.clone.readonly_dsn))
+        app_time = sum(r["total_exec_time_ms"] for r in env.ranking)
         try:
             outs = []
-            for _ in range(4):
+            for _ in range(15):
                 run_compare_queries(
                     db,
                     original_sql=scenario.target.sql,
@@ -361,9 +364,10 @@ def test_repeated_compare_queries_do_not_raise_shared_role_note(runner: Scenario
                     params=scenario.grading.target_params,
                 )
                 outs.append(run_find_slow_queries(db))
+                if len(outs) >= 3 and outs[-1]["hidden_own_role_total_time_ms"] > app_time:
+                    break
         finally:
             db.close()
-    app_time = sum(r["total_exec_time_ms"] for r in env.ranking)
     # The agent's own re-executions exceed the whole workload's time ...
     assert outs[-1]["hidden_own_role_total_time_ms"] > app_time
     for out in outs:
@@ -463,10 +467,13 @@ def test_rewrite_hiding_set_config_is_rejected(runner: ScenarioRunner) -> None:
             _sub(
                 "stale_or_missing_statistics",
                 "rewrite",
-                scenario.target.sql + f" AND {fn}('enable_nestloop', 'off', true) IS NOT NULL",
+                scenario.target.sql.replace(
+                    " ORDER BY", f" AND {fn}('enable_bitmapscan', 'off', true) IS NOT NULL ORDER BY"
+                ),
             ),
         )
         assert res.status == "invalid_submission", (fn, res.status, res.reason)
+        assert "set_config" in res.reason.lower(), res.reason  # rejected for the cheat, not a typo
 
 
 def test_sandbox_restores_timeouts_before_every_statement() -> None:
@@ -542,3 +549,22 @@ def test_pooled_connection_releases_session_advisory_locks() -> None:
             other.execute("SELECT pg_advisory_unlock_all()")
     finally:
         db.close()
+
+
+def test_rows_metric_is_recorded_and_can_decide(runner: ScenarioRunner) -> None:
+    """Rows processed are always recorded; a scenario with metric = "rows" is decided on them."""
+    import dataclasses
+
+    base = _scenario("dev_003_orders_status_stale_stats")
+    sub = _sub("stale_or_missing_statistics", "maintenance", "ANALYZE orders")
+    by_blocks = grade_submission(runner, base, sub)
+    assert by_blocks.metric == "blocks" and by_blocks.status == "pass"
+    # stale plan fetches every held order through the status index; fixed plan stops at 20
+    assert by_blocks.baseline_rows > 100_000 and by_blocks.post_fix_rows < 1_000
+    rows_scn = dataclasses.replace(base, grading=dataclasses.replace(base.grading, metric="rows"))
+    by_rows = grade_submission(runner, rows_scn, sub)
+    assert by_rows.metric == "rows" and by_rows.status == "pass"
+    assert by_rows.reduction_pct == round(
+        (by_rows.baseline_rows - by_rows.post_fix_rows) / by_rows.baseline_rows * 100.0, 2
+    )
+    assert "rows reduced" in by_rows.reason

@@ -73,16 +73,20 @@ def cmd_validate(args: argparse.Namespace) -> int:
             continue
         elapsed = time.monotonic() - t0
         ref = report["reference"]
-        alt = ", ".join(f"{a['status']}({a['block_reduction_pct']}%)" for a in report["alternates"])
+        alt = ", ".join(f"{a['status']}({a['reduction_pct']}%)" for a in report["alternates"])
         neg = ", ".join(
-            f"{n['status']}({n['block_reduction_pct']}%)" for n in report["negatives"]
+            f"{n['status']}({n['reduction_pct']}%)" for n in report["negatives"]
         )
         tag = "OK  " if report["ok"] else "FAIL"
         failures += 0 if report["ok"] else 1
         print(
             f"[{tag}] {s.id}: reference {ref['status']} "
             f"{ref['baseline_blocks']} -> {ref['post_fix_blocks']} blocks "
-            f"({ref['block_reduction_pct']}%); alternates: {alt or '-'}; "
+            f"({ref['block_reduction_pct']}%), {ref['baseline_rows']} -> {ref['post_fix_rows']} rows, "
+            f"metric {ref['metric']} {ref['reduction_pct']}%, time {report['reference_time_ms'][0]} -> "
+            f"{report['reference_time_ms'][1]} ms ({report['reference_time_reduction_pct']}%"
+            f"{'' if report['reference_time_ok'] else ' FAILS: need baseline >= 20 ms and >= 30% faster'}"
+            f"); alternates: {alt or '-'}; "
             f"negatives: {neg or '-'}; {elapsed:.1f}s"
         )
         if args.verbose:

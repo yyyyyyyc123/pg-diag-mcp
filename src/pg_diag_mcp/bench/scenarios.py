@@ -4,11 +4,16 @@ A scenario lives in `scenarios/<split>/<id>/scenario.toml` and is executed as:
 
 1. Clone `bench_template` (`CREATE DATABASE ... TEMPLATE ... STRATEGY FILE_COPY`).
 2. Admin connection runs `setup.index_sql` (add/drop indexes) FIRST, because
-   `CREATE INDEX` overwrites the heap's `reltuples` / `relpages`.
+   `CREATE INDEX` overwrites the heap's `reltuples` / `relpages`. Then `setup.failing_sql`
+   runs in one session: `SET` / `RESET` entries must succeed, every other entry MUST raise
+   (e.g. `CREATE INDEX CONCURRENTLY` cancelled by a short `statement_timeout`, leaving an
+   INVALID index behind, as in production).
 3. Import the scenario's planner statistics (`setup.stats_file`, default: the template's
    reference stats) via `pg_restore_*_stats` -- never a sampling `ANALYZE`.
 4. Admin connection runs `setup.data_sql` (inserts/updates that make statistics stale,
-   create bloat, ...). Statistics are deliberately NOT refreshed afterwards.
+   create bloat, ...). Statistics are deliberately NOT refreshed afterwards. Finally every
+   `setup.assert_sql` query must return a single true value, so a fault that did not
+   materialise (e.g. the timeout fired too early on a faster machine) fails loudly.
 5. Reset `pg_stat_statements` for the clone's dbid only.
 6. Replay `[[workload]]` as the `bench_app` role (a different user from `mcp_readonly`,
    whose own statements `find_slow_queries` hides).
@@ -53,10 +58,11 @@ DEFAULT_APP_DSN = "postgresql://bench_app:bench_app_pass@127.0.0.1:54329/postgre
 _PLACEHOLDER_RE = re.compile(r"\$(\d+)")
 _VALID_SPLITS = {"dev", "blind"}
 _TOP_KEYS = {"id", "split", "title", "root_cause", "user_prompt", "setup", "workload", "grading"}
-_SETUP_KEYS = {"index_sql", "stats_file", "data_sql"}
+_SETUP_KEYS = {"index_sql", "failing_sql", "failing_sqlstate", "stats_file", "data_sql", "assert_sql"}
 _GRADING_KEYS = {
     "target_params",
-    "min_block_reduction_pct",
+    "metric",
+    "min_reduction_pct",
     "post_analyze_stats",
     "reference_fix",
     "alternate_fixes",
@@ -107,11 +113,13 @@ class ReferenceFix:
 @dataclass(frozen=True)
 class GradingSpec:
     target_params: list[Any]
-    min_block_reduction_pct: float
+    # Threshold on the reduction of `metric` ("blocks" or "rows", see grader.measure_query).
+    min_reduction_pct: float
     reference_fix: ReferenceFix
     negative_fixes: list[ReferenceFix] = field(default_factory=list)
     alternate_fixes: list[ReferenceFix] = field(default_factory=list)
     post_analyze_stats: Path | None = None  # defaults to <scenario dir>/post_analyze_stats.json
+    metric: str = "blocks"
 
 
 @dataclass(frozen=True)
@@ -127,6 +135,11 @@ class Scenario:
     data_sql: list[str]
     workload: list[WorkloadItem]
     grading: GradingSpec
+    failing_sql: list[str] = field(default_factory=list)
+    # Optional SQLSTATE every failing_sql statement must raise (e.g. "57014" query_canceled),
+    # so a typo that fails with a syntax error is not mistaken for the intended failure.
+    failing_sqlstate: str | None = None
+    assert_sql: list[str] = field(default_factory=list)
 
     @property
     def target(self) -> WorkloadItem:
@@ -151,6 +164,25 @@ def _parse_fix(raw: dict[str, Any], ctx: str) -> ReferenceFix:
     if not stmts:
         raise ScenarioError(f"{ctx}.statements must not be empty")
     return ReferenceFix(fix_type=fix_type, statements=stmts)
+
+
+_METRICS = ("blocks", "rows")
+
+
+def _parse_metric(value: Any, sid: str) -> str:
+    if value is None:
+        return "blocks"
+    if value not in _METRICS:
+        raise ScenarioError(f"{sid}: grading.metric must be one of {list(_METRICS)}, got {value!r}")
+    return str(value)
+
+
+def _parse_sqlstate(value: Any, sid: str) -> str | None:
+    if value is None:
+        return None
+    if not (isinstance(value, str) and re.fullmatch(r"[0-9A-Z]{5}", value)):
+        raise ScenarioError(f"{sid}: setup.failing_sqlstate must be a 5-character SQLSTATE such as '57014'")
+    return value
 
 
 def load_scenario(path: str | Path) -> Scenario:
@@ -212,7 +244,8 @@ def load_scenario(path: str | Path) -> Scenario:
     post_rel = g.get("post_analyze_stats")
     grading = GradingSpec(
         target_params=target_params,
-        min_block_reduction_pct=float(g.get("min_block_reduction_pct", 50.0)),
+        min_reduction_pct=float(g.get("min_reduction_pct", 50.0)),
+        metric=_parse_metric(g.get("metric"), sid),
         reference_fix=_parse_fix(g.get("reference_fix") or {}, f"{sid}.grading.reference_fix"),
         negative_fixes=[
             _parse_fix(n, f"{sid}.grading.negative_fixes[{i}]")
@@ -237,6 +270,9 @@ def load_scenario(path: str | Path) -> Scenario:
         data_sql=_as_str_list(setup.get("data_sql"), f"{sid}.setup.data_sql"),
         workload=workload,
         grading=grading,
+        failing_sql=_as_str_list(setup.get("failing_sql"), f"{sid}.setup.failing_sql"),
+        failing_sqlstate=_parse_sqlstate(setup.get("failing_sqlstate"), sid),
+        assert_sql=_as_str_list(setup.get("assert_sql"), f"{sid}.setup.assert_sql"),
     )
 
 
@@ -353,7 +389,8 @@ class ScenarioRunner:
         self._verified_stats_files.add(stats_file)
 
     def apply_setup(self, clone: ClonedDatabase, scenario: Scenario) -> None:
-        """index_sql -> stats import -> data_sql (this order is load-bearing, see module doc).
+        """index_sql -> failing_sql -> stats import -> data_sql -> assert_sql (order is
+        load-bearing, see module doc).
 
         `{db}` in setup SQL is replaced by the quoted clone name, e.g.
         `ALTER DATABASE {db} SET work_mem = '1MB'` (database-level settings are not copied by
@@ -364,6 +401,30 @@ class ScenarioRunner:
         with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
             for stmt in scenario.index_sql:
                 cur.execute(stmt.replace("{db}", db_ident))
+        if scenario.failing_sql:
+            with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
+                for stmt in scenario.failing_sql:
+                    sql_text = stmt.replace("{db}", db_ident)
+                    if re.match(r"\s*(SET|RESET)\b", sql_text, re.I):
+                        cur.execute(sql_text)
+                        continue
+                    try:
+                        cur.execute(sql_text)
+                    except psycopg.Error as exc:
+                        expected = scenario.failing_sqlstate
+                        if expected is not None and exc.sqlstate != expected:
+                            raise ScenarioError(
+                                f"{scenario.id}: setup.failing_sql failed with SQLSTATE "
+                                f"{exc.sqlstate}, expected {expected}: {sql_text[:120]}: {exc}"
+                            ) from exc
+                        continue
+                    raise ScenarioError(
+                        f"{scenario.id}: setup.failing_sql statement unexpectedly succeeded: "
+                        f"{sql_text[:120]}"
+                    )
+                # A failed statement's effects on pgstat counters (e.g. n_dead_tup from a
+                # rolled-back import) are flushed now, not whenever this backend exits.
+                cur.execute("SELECT pg_stat_force_next_flush()")
         restore_stats_file(
             clone.admin_dsn,
             scenario.stats_file,
@@ -375,6 +436,19 @@ class ScenarioRunner:
                 cur.execute(stmt.replace("{db}", db_ident))
             # Push this backend's pgstat counters (n_dead_tup, n_mod_since_analyze, ...) now.
             cur.execute("SELECT pg_stat_force_next_flush()")
+            for stmt in scenario.assert_sql:
+                sql_text = stmt.replace("{db}", db_ident)
+                try:
+                    cur.execute(sql_text)
+                    row = cur.fetchone()
+                except psycopg.Error as exc:
+                    raise ScenarioError(
+                        f"{scenario.id}: setup.assert_sql failed: {sql_text[:120]}: {exc}"
+                    ) from exc
+                if row is None or row[0] is not True:
+                    raise ScenarioError(
+                        f"{scenario.id}: setup.assert_sql did not return true: {sql_text[:120]}"
+                    )
 
     def reset_statement_stats(self, clone: ClonedDatabase) -> None:
         with psycopg.connect(self.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:

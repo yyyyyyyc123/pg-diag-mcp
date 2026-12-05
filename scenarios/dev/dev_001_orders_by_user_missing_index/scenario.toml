@@ -40,7 +40,7 @@ repeat = 150
 
 [grading]
 target_params = [5531]
-min_block_reduction_pct = 90
+min_reduction_pct = 90
 
 [grading.reference_fix]
 fix_type = "index"

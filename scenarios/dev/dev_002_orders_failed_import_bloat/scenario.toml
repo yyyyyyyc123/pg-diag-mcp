@@ -1,0 +1,102 @@
+id = "dev_002_orders_failed_import_bloat"
+split = "dev"
+title = "A rolled-back bulk import left orders six times its size"
+root_cause = "table_or_index_bloat"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+index_sql = []
+# Fault: a backfill tried to load 3.5M orders in one INSERT and hit a duplicate key on its
+# very last row, so the whole statement rolled back. The aborted tuples stay on ~78k new
+# heap pages appended to orders (and in orders_pkey); with autovacuum off nothing reclaims
+# them, and every full scan of orders now reads ~6x the pages. Because all of that space
+# sits at the end of the heap, a plain VACUUM can truncate it (unlike churn bloat).
+failing_sql = [
+  """INSERT INTO orders
+     SELECT id + 10000000 * k, external_order_no, user_id, merchant_id, status, channel, currency,
+       total_cents, coupon_code, shipping_region, metadata, created_at, updated_at
+     FROM orders CROSS JOIN generate_series(1, 5) AS k
+     UNION ALL
+     SELECT id, external_order_no, user_id, merchant_id, status, channel, currency,
+       total_cents, coupon_code, shipping_region, metadata, created_at, updated_at
+     FROM orders WHERE id = 1""",
+]
+# The import must fail on the duplicate key (unique_violation), not on anything else.
+failing_sqlstate = "23505"
+data_sql = []
+assert_sql = ["SELECT pg_relation_size('orders') / 8192 > 5 * 15000"]
+
+[[workload]]
+name = "revenue_by_status"
+target = true
+sql = "SELECT status, count(*) AS orders, sum(total_cents) AS revenue_cents FROM orders GROUP BY status ORDER BY status"
+repeat = 20
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+min_reduction_pct = 70
+
+# The dead space is a contiguous tail: plain VACUUM truncates it.
+[grading.reference_fix]
+fix_type = "maintenance"
+statements = ["VACUUM orders"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM FULL orders"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM (ANALYZE) orders"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["CLUSTER orders USING orders_pkey"]
+
+# Rebuilding indexes does not shrink the heap.
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX TABLE orders"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE orders"]
+
+# A covering index cannot help: the visibility map is unset, so index-only scans fetch the heap.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (status) INCLUDE (total_cents)"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT status, count(*) AS orders, sum(total_cents) AS revenue_cents FROM orders WHERE set_config('enable_seqscan', 'off', true) IS NOT NULL GROUP BY status ORDER BY status"]

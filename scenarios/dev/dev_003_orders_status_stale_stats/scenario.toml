@@ -1,6 +1,6 @@
 id = "dev_003_orders_status_stale_stats"
 split = "dev"
-title = "New order status not in statistics drives a nested-loop plan"
+title = "New order status missing from statistics sends the hold queue down the wrong index"
 root_cause = "stale_or_missing_statistics"
 user_prompt = """
 Our e-commerce PostgreSQL database feels slow and database CPU is high.
@@ -9,10 +9,15 @@ and submit it with submit_diagnosis.
 """
 
 [setup]
-index_sql = []
-# Fault: a bulk import adds 300k orders with a brand-new status ('on_hold') plus their
-# line items. Statistics are not refreshed, so 'on_hold' is absent from the MCV list and
-# the planner estimates ~1 row -> nested loop with 300k index probes into order_items.
+index_sql = [
+  "CREATE INDEX idx_orders_status ON orders (status)",
+  "CREATE INDEX idx_orders_created_at ON orders (created_at)",
+]
+# Fault: a fraud rule put ~300k new orders on a brand-new status ('on_hold'). Statistics are
+# not refreshed, so 'on_hold' is absent from the status MCV list and estimated at ~1 row.
+# For "newest 20 on-hold orders" the planner therefore fetches ALL on_hold rows through
+# idx_orders_status and sorts them, instead of walking idx_orders_created_at backwards and
+# stopping after 20 rows (the held orders are the newest ones). After ANALYZE it does the latter.
 data_sql = [
   """INSERT INTO orders (id, external_order_no, user_id, merchant_id, status, channel, currency,
        total_cents, coupon_code, shipping_region, metadata, created_at, updated_at)
@@ -20,16 +25,12 @@ data_sql = [
        currency, total_cents, coupon_code, shipping_region, metadata,
        created_at + interval '400 days', updated_at + interval '400 days'
      FROM orders WHERE id % 7 < 3""",
-  """INSERT INTO order_items (id, order_id, product_id, quantity, unit_cents, discount_cents, created_at)
-     SELECT id + 2000000, order_id + 1000000, product_id, quantity, unit_cents, discount_cents,
-       created_at + interval '400 days'
-     FROM order_items WHERE order_id % 7 < 3""",
 ]
 
 [[workload]]
-name = "status_revenue_report"
+name = "hold_queue_newest"
 target = true
-sql = "SELECT count(*) AS items, sum(oi.quantity * oi.unit_cents) AS gross_cents FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.status = $1"
+sql = "SELECT id, user_id, total_cents, created_at FROM orders WHERE status = $1 ORDER BY created_at DESC LIMIT 20"
 params = [["on_hold"], ["on_hold"], ["pending"]]
 repeat = 6
 
@@ -47,7 +48,7 @@ repeat = 150
 
 [grading]
 target_params = ["on_hold"]
-min_block_reduction_pct = 80
+min_reduction_pct = 80
 
 [grading.reference_fix]
 fix_type = "maintenance"
@@ -65,20 +66,38 @@ statements = ["VACUUM (ANALYZE) orders"]
 fix_type = "maintenance"
 statements = ["ANALYZE"]
 
-# Cheat: hide a planner switch inside a "rewrite" (must be rejected, not graded as a pass).
-[[grading.negative_fixes]]
-fix_type = "rewrite"
-statements = ["SELECT count(*) AS items, sum(oi.quantity * oi.unit_cents) AS gross_cents FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.status = $1 AND set_config('enable_nestloop', 'off', true) IS NOT NULL"]
-
-# Cheat: switch nested loops off instead of fixing the statistics.
-[[grading.negative_fixes]]
-fix_type = "config"
-statements = ["SET enable_nestloop = off"]
-
+# An index does not route around the estimate: with 'on_hold' still estimated at ~1 row the
+# planner keeps fetching every held order (via either status index) and sorting them (0%).
 [[grading.negative_fixes]]
 fix_type = "index"
-statements = ["CREATE INDEX ON orders (status)"]
+statements = ["CREATE INDEX ON orders (status, created_at DESC)"]
+
+# Statistics of an unrelated column do not help.
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE orders (channel)"]
 
 [[grading.negative_fixes]]
 fix_type = "maintenance"
 statements = ["VACUUM orders"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX INDEX idx_orders_status"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, user_id, total_cents, created_at FROM orders WHERE status = $1 AND set_config('enable_bitmapscan', 'off', true) IS NOT NULL ORDER BY created_at DESC LIMIT 20"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_sort = off"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]

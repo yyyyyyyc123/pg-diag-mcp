@@ -227,3 +227,84 @@ def test_unknown_grading_keys_are_rejected(tmp_path: Path) -> None:
     )
     with pytest.raises(ScenarioError, match="unknown \\[grading\\] keys"):
         load_scenario(d)
+
+
+def test_setup_failing_and_assert_sql_are_loaded() -> None:
+    s = next(x for x in discover_scenarios() if x.id == "dev_008_orders_user_index_left_invalid")
+    assert s.failing_sql[0].startswith("SET statement_timeout")
+    assert "CREATE INDEX CONCURRENTLY" in s.failing_sql[1]
+    assert s.assert_sql and "indisvalid" in s.assert_sql[0]
+    assert s.failing_sqlstate == "57014"  # must fail by cancellation, not by a typo
+    bloat = next(x for x in discover_scenarios() if x.id == "dev_002_orders_failed_import_bloat")
+    assert bloat.failing_sqlstate == "23505"  # the import must die on the duplicate key
+    other = next(x for x in discover_scenarios() if x.id == "dev_001_orders_by_user_missing_index")
+    assert other.failing_sql == [] and other.assert_sql == [] and other.failing_sqlstate is None
+
+
+def test_failing_sqlstate_must_be_a_sqlstate(tmp_path: Path) -> None:
+    d = tmp_path / "dev" / "dev_997_z"
+    d.mkdir(parents=True)
+    (d / "scenario.toml").write_text(
+        'id = "dev_997_z"\nsplit = "dev"\nroot_cause = "table_or_index_bloat"\n'
+        '[setup]\nfailing_sql = ["SELECT 1/0"]\nfailing_sqlstate = "division by zero"\n'
+        '[[workload]]\nsql = "SELECT 1"\ntarget = true\n'
+        '[grading]\n[grading.reference_fix]\nfix_type = "maintenance"\nstatements = ["VACUUM t"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ScenarioError, match="failing_sqlstate"):
+        load_scenario(d)
+
+
+def test_submission_only_classes_are_not_scenario_targets() -> None:
+    """`other` and `sort_or_memory_spill` stay submission options only (DESIGN.md): no scenario
+    targets them (spills do not reproduce as latency on the reference environment)."""
+    targets = {s.root_cause.value for s in discover_scenarios()}
+    assert not targets & {"other", "sort_or_memory_spill"}
+
+
+def test_plan_rows_counts_every_node_times_loops_including_removed_rows() -> None:
+    from pg_diag_mcp.bench.grader import _plan_rows
+
+    plan = {
+        "Node Type": "Nested Loop", "Actual Rows": 10, "Actual Loops": 1,
+        "Rows Removed by Join Filter": 3990,  # per-loop average x loops, like EXPLAIN
+        "Plans": [
+            {"Node Type": "Seq Scan", "Actual Rows": 2.0, "Actual Loops": 1,
+             "Rows Removed by Filter": 698},
+            # rescanned in-memory inner side: no buffers, but 2 loops x 2000 rows
+            {"Node Type": "HashAggregate", "Actual Rows": 2000.0, "Actual Loops": 2,
+             "Plans": [{"Node Type": "Seq Scan", "Actual Rows": 700.0, "Actual Loops": 1}]},
+            # never executed
+            {"Node Type": "Index Scan", "Actual Rows": 0, "Actual Loops": 0,
+             "Rows Removed by Index Recheck": 5},
+        ],
+    }
+    assert _plan_rows(plan) == (10 + 3990) + (2 + 698) + 2000 * 2 + 700 + 0
+
+
+def test_grading_metric_key(tmp_path: Path) -> None:
+    def write(metric_line: str) -> Path:
+        d = tmp_path / "dev" / "dev_996_m"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "scenario.toml").write_text(
+            'id = "dev_996_m"\nsplit = "dev"\nroot_cause = "stale_or_missing_statistics"\n'
+            '[[workload]]\nsql = "SELECT 1"\ntarget = true\n'
+            f"[grading]\n{metric_line}min_reduction_pct = 60\n"
+            '[grading.reference_fix]\nfix_type = "maintenance"\nstatements = ["ANALYZE t"]\n',
+            encoding="utf-8",
+        )
+        return d
+
+    s = load_scenario(write(""))
+    assert (s.grading.metric, s.grading.min_reduction_pct) == ("blocks", 60.0)
+    assert load_scenario(write('metric = "rows"\n')).grading.metric == "rows"
+    with pytest.raises(ScenarioError, match="grading.metric"):
+        load_scenario(write('metric = "time"\n'))
+    # the old threshold key name is rejected loudly, never silently defaulted
+    d = write("")
+    (d / "scenario.toml").write_text(
+        (d / "scenario.toml").read_text().replace("min_reduction_pct", "min_block_reduction_pct"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ScenarioError, match="unknown \\[grading\\] keys"):
+        load_scenario(d)
