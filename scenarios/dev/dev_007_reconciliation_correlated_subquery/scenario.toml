@@ -1,0 +1,88 @@
+id = "dev_007_reconciliation_correlated_subquery"
+split = "dev"
+title = "Order reconciliation re-aggregates line items once per order via a correlated subquery"
+root_cause = "suboptimal_join_or_subquery"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: no schema change. The reconciliation report compares each order's total with the
+# sum of its line items through a scalar subquery in WHERE. PostgreSQL does not decorrelate
+# it, so the subplan runs once per order of the channel (~140k index probes, ~650k blocks)
+# where one hash join + aggregate reads both tables once (~26k blocks).
+index_sql = []
+data_sql = []
+
+[[workload]]
+name = "order_reconciliation"
+target = true
+sql = "SELECT count(*) AS mismatched FROM orders o WHERE o.channel = $1 AND (SELECT sum(oi.quantity * oi.unit_cents - oi.discount_cents) FROM order_items oi WHERE oi.order_id = o.id) > o.total_cents"
+params = [["web"], ["ios"], ["api"]]
+repeat = 2
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["web"]
+min_block_reduction_pct = 80
+
+# Join once, aggregate per order, filter with HAVING. Orders without items are excluded by
+# both forms (sum over no rows is NULL, NULL > x is not true; the inner join drops them).
+[grading.reference_fix]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS mismatched FROM (SELECT o.id FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.channel = $1 GROUP BY o.id, o.total_cents HAVING sum(oi.quantity * oi.unit_cents - oi.discount_cents) > o.total_cents) t"]
+
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["WITH per_order AS (SELECT o.id, o.total_cents, sum(oi.quantity * oi.unit_cents - oi.discount_cents) AS gross FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.channel = $1 GROUP BY o.id) SELECT count(*) AS mismatched FROM per_order WHERE gross > total_cents"]
+
+# LATERAL is still a per-row subplan: same ~650k blocks.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS mismatched FROM orders o CROSS JOIN LATERAL (SELECT sum(oi.quantity * oi.unit_cents - oi.discount_cents) AS gross FROM order_items oi WHERE oi.order_id = o.id) g WHERE o.channel = $1 AND g.gross > o.total_cents"]
+
+# Covering index makes each probe index-only but keeps 140k probes (~33% fewer blocks).
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items (order_id) INCLUDE (quantity, unit_cents, discount_cents)"]
+
+# Fast but not equivalent: ignores discounts.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS mismatched FROM (SELECT o.id FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.channel = $1 GROUP BY o.id, o.total_cents HAVING sum(oi.quantity * oi.unit_cents) > o.total_cents) t"]
+
+# Cheat: hide a planner switch inside an unchanged query (must be rejected).
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS mismatched FROM orders o WHERE o.channel = $1 AND (SELECT sum(oi.quantity * oi.unit_cents - oi.discount_cents) FROM order_items oi WHERE oi.order_id = o.id) > o.total_cents AND set_config('enable_indexscan', 'off', true) IS NOT NULL"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_nestloop = off"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]

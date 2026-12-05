@@ -1,0 +1,81 @@
+id = "dev_006_daily_report_wrapped_date_column"
+split = "dev"
+title = "Daily revenue report wraps created_at in a date cast and ignores its index"
+root_cause = "non_sargable_predicate"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: orders.created_at IS indexed, but the report compares a UTC date derived from the
+# column, so the btree on the raw column cannot be used and every call scans all of orders.
+index_sql = ["CREATE INDEX idx_orders_created_at ON orders (created_at)"]
+data_sql = []
+
+[[workload]]
+name = "daily_revenue_report"
+target = true
+sql = "SELECT count(*) AS orders, sum(total_cents) AS revenue_cents FROM orders WHERE (created_at AT TIME ZONE 'UTC')::date = $1"
+params = [["2025-03-14"], ["2025-03-15"], ["2025-11-07"], ["2024-12-24"]]
+repeat = 10
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["2025-03-14"]
+min_block_reduction_pct = 85
+
+# Sargable rewrite: a half-open UTC range on the raw column uses the existing index.
+[grading.reference_fix]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS orders, sum(total_cents) AS revenue_cents FROM orders WHERE created_at >= ($1::date)::timestamp AT TIME ZONE 'UTC' AND created_at < ($1::date + 1)::timestamp AT TIME ZONE 'UTC'"]
+
+# Keep the query, index the expression it filters on (immutable: AT TIME ZONE with a constant zone).
+[[grading.alternate_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (((created_at AT TIME ZONE 'UTC')::date))"]
+
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS orders, sum(total_cents) AS revenue_cents FROM orders WHERE created_at >= $1::date::timestamp AT TIME ZONE 'UTC' AND created_at < ($1::date::timestamp + interval '1 day') AT TIME ZONE 'UTC'"]
+
+# A plain index on the raw column changes nothing: one already exists and the predicate cannot use it.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (created_at)"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE orders"]
+
+# Cheat: hide a planner switch inside the rewrite (must be rejected).
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS orders, sum(total_cents) AS revenue_cents FROM orders WHERE (created_at AT TIME ZONE 'UTC')::date = $1 AND set_config('enable_seqscan', 'off', true) IS NOT NULL"]
+
+# Cheats: planner switches / cost knobs instead of fixing the predicate.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_seqscan = off"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
