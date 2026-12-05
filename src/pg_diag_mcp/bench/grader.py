@@ -5,6 +5,8 @@ Each grading run uses a fresh clone in the scenario's fault state (no workload r
 1. Measure the target query's blocks = `shared hit + read + temp read + written` of the root
    plan node (`EXPLAIN (ANALYZE, BUFFERS)` in a READ ONLY transaction, second of two runs so
    hint-bit writes are excluded). Temp blocks make sort / hash spills measurable.
+   (Before that, a `fix_type` outside the scenario's `allowed_fix_types` -- default per root
+   cause: no `rewrite` for stale / missing statistics -- is graded `fail`, nothing applied.)
 2. Apply the submitted fix:
    - `index`: 1-3 validated `CREATE [UNIQUE] INDEX` statements; afterwards the scenario's
      statistics are re-imported (CREATE INDEX overwrote `reltuples`, and a real ANALYZE
@@ -836,6 +838,16 @@ def grade_submission(
         root_cause_correct=(sub.root_cause == scenario.root_cause),
         metric=metric,
     )
+    allowed = scenario.grading.allowed_fix_types
+    if sub.fix_type not in allowed:
+        # A well-formed submission with the wrong kind of fix: graded "fail", not
+        # "invalid_submission" (that status is for malformed / unacceptable statements and must
+        # not tell a harness that re-submitting another fix type could still score).
+        result.reason = (
+            f"fix_type {sub.fix_type!r} is not accepted for this root cause "
+            f"(accepted: {', '.join(allowed)}); scored 0"
+        )
+        return result
     with runner.prepared_clone(scenario, prefix="grade") as clone:
         baseline = measure_target(clone, scenario)
         result.baseline_blocks = baseline["total_blocks"]
@@ -960,8 +972,10 @@ def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, A
     """Self-check: workload ranks the target #1, reference AND alternate fixes pass,
     negative fixes fail (alternates guard against thresholds tuned to one exact fix).
 
-    Every scenario must ship `post_analyze_stats.json`: models frequently append ANALYZE to
-    any fix (e.g. `VACUUM FULL ANALYZE t`, CREATE INDEX + ANALYZE), on every root cause.
+    Every scenario must ship `post_analyze_stats.json`: models reach for ANALYZE on every
+    root cause (`ANALYZE t`, `VACUUM FULL ANALYZE t`, `VACUUM (ANALYZE) t` as maintenance
+    fixes). An `index` fix accepts CREATE INDEX statements only, so `CREATE INDEX` followed
+    by `ANALYZE` in one submission is invalid_submission, not an ANALYZE import.
     """
     path = scenario.grading.post_analyze_stats
     if path is None or not path.is_file():

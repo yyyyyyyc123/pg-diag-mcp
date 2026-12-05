@@ -51,7 +51,9 @@ class DiagnosisSubmission(BaseModel):
         ...,
         min_length=1,
         description=(
-            "Executable SQL fix statements: 1–3 CREATE INDEX DDLs for 'index', the single "
+            "Executable SQL fix statements: 1–3 CREATE [UNIQUE] INDEX DDLs for 'index' (only "
+            "CREATE INDEX statements: an ANALYZE or any other statement makes the submission "
+            "invalid), the single "
             "rewritten SELECT query for 'rewrite', VACUUM / ANALYZE / REINDEX {INDEX|TABLE} / "
             "CLUSTER statements on user tables for 'maintenance', "
             "or SET statements for 'config'."

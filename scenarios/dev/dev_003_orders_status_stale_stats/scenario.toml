@@ -85,6 +85,28 @@ statements = ["ANALYZE"]
 fix_type = "index"
 statements = ["CREATE INDEX ON orders (status, created_at DESC)"]
 
+# A partial index on the hold queue: still estimated at ~1 row, the planner keeps the status
+# index and the sort (measured 0%, as for (created_at) and (created_at, status)).
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (created_at DESC) WHERE status = 'on_hold'"]
+
+# Rewrites that hide the predicate from the column statistics (default selectivity -> the
+# planner walks created_at and stops after 20 rows). Result-equivalent and -99.7% blocks, but
+# the statistics stay stale for every other query on the column: a planner hint, not a fix.
+# Graded "fail" by the root-cause default (no `rewrite` for stale / missing statistics).
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, user_id, total_cents, created_at FROM orders WHERE status || '' = $1 ORDER BY created_at DESC LIMIT 20"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, user_id, total_cents, created_at FROM orders WHERE lower(status) = lower($1) ORDER BY created_at DESC LIMIT 20"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, user_id, total_cents, created_at FROM orders WHERE coalesce(status, '') = $1 ORDER BY created_at DESC LIMIT 20"]
+
 # Statistics of an unrelated column do not help.
 [[grading.negative_fixes]]
 fix_type = "maintenance"

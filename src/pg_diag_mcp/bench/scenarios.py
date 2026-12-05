@@ -63,6 +63,7 @@ _GRADING_KEYS = {
     "target_params",
     "metric",
     "min_reduction_pct",
+    "allowed_fix_types",
     "post_analyze_stats",
     "reference_fix",
     "alternate_fixes",
@@ -120,6 +121,9 @@ class GradingSpec:
     alternate_fixes: list[ReferenceFix] = field(default_factory=list)
     post_analyze_stats: Path | None = None  # defaults to <scenario dir>/post_analyze_stats.json
     metric: str = "blocks"
+    # Fix types that can score on this scenario (others are graded "fail"); defaults per
+    # root cause, see DEFAULT_ALLOWED_FIX_TYPES.
+    allowed_fix_types: tuple[str, ...] = ("index", "rewrite", "maintenance", "config")
 
 
 @dataclass(frozen=True)
@@ -168,6 +172,32 @@ def _parse_fix(raw: dict[str, Any], ctx: str) -> ReferenceFix:
 
 
 _METRICS = ("blocks", "rows")
+_ALL_FIX_TYPES: tuple[str, ...] = ("index", "rewrite", "maintenance", "config")
+
+# Fix types that can score, per root cause, unless a scenario overrides it with
+# `[grading] allowed_fix_types`. A query rewrite never refreshes statistics: on a statistics
+# fault it can only win by hiding the predicate from the planner's statistics
+# (`status || '' = $1`, `lower(status) = lower($1)`, ...), a planner hint like
+# `enable_* = off`, while every other query on the column keeps its bad estimates.
+DEFAULT_ALLOWED_FIX_TYPES: dict[RootCauseCategory, tuple[str, ...]] = {
+    RootCauseCategory.STALE_OR_MISSING_STATISTICS: ("index", "maintenance", "config"),
+}
+
+
+def _parse_allowed_fix_types(value: Any, root_cause: RootCauseCategory, sid: str) -> tuple[str, ...]:
+    if value is None:
+        return DEFAULT_ALLOWED_FIX_TYPES.get(root_cause, _ALL_FIX_TYPES)
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(v not in _ALL_FIX_TYPES for v in value)
+        or len(set(value)) != len(value)
+    ):
+        raise ScenarioError(
+            f"{sid}: grading.allowed_fix_types must be a non-empty list of distinct values from "
+            f"{list(_ALL_FIX_TYPES)}, got {value!r}"
+        )
+    return tuple(v for v in _ALL_FIX_TYPES if v in value)
 
 
 def _parse_metric(value: Any, sid: str) -> str:
@@ -270,7 +300,16 @@ def load_scenario(path: str | Path) -> Scenario:
             for i, n in enumerate(g.get("alternate_fixes") or [])
         ],
         post_analyze_stats=(base_dir / (post_rel or "post_analyze_stats.json")).resolve(),
+        allowed_fix_types=_parse_allowed_fix_types(g.get("allowed_fix_types"), root_cause, sid),
     )
+    for label, fix in [("reference_fix", grading.reference_fix)] + [
+        (f"alternate_fixes[{i}]", a) for i, a in enumerate(grading.alternate_fixes)
+    ]:
+        if fix.fix_type not in grading.allowed_fix_types:
+            raise ScenarioError(
+                f"{sid}: grading.{label} has fix_type {fix.fix_type!r}, which this scenario does not "
+                f"accept (allowed_fix_types = {list(grading.allowed_fix_types)})"
+            )
 
     failing_sql = _as_str_list(setup.get("failing_sql"), f"{sid}.setup.failing_sql")
     failing_sqlstate = _parse_sqlstate(setup.get("failing_sqlstate"), sid)

@@ -488,3 +488,41 @@ def test_profile_e_execute_sql_enforces_50k_char_fallback_truncation() -> None:
     assert res["truncated"] is True
     assert res["fallback_char_limit"] == BASELINE_FALLBACK_CHAR_LIMIT
     assert len(serialized) <= BASELINE_FALLBACK_CHAR_LIMIT
+
+
+def test_profile_e_explain_uses_the_same_ast_guard_as_plain_queries() -> None:
+    """Profile E used substring matching for EXPLAIN / SHOW: identifiers or literals that merely
+    contained a keyword ('last_update ', 'is_delete ') or a function name were rejected, which
+    only the baseline arm suffered from. The statement inside EXPLAIN now goes through
+    analyze_sql like a plain query."""
+    import pytest
+
+    from pg_diag_mcp.errors import DiagnosticToolError
+    from pg_diag_mcp.tools.baseline import _ensure_baseline_read_only
+
+    accepted = [
+        "EXPLAIN SELECT id FROM orders ORDER BY last_update DESC",
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT 'please DELETE me', is_delete FROM t",
+        "explain analyze verbose SELECT 'pg_sleep(1)' AS note",
+        "EXPLAIN (FORMAT 'json') WITH x AS (SELECT 1) SELECT * FROM x",
+        "SELECT 'DROP TABLE x' AS s",
+        "SHOW work_mem",
+        "SHOW ALL",
+        "SHOW TRANSACTION ISOLATION LEVEL",
+    ]
+    for q in accepted:
+        _ensure_baseline_read_only(q)
+    rejected = [
+        "EXPLAIN ANALYZE DELETE FROM orders",
+        "EXPLAIN (ANALYZE) UPDATE orders SET status = 'x'",
+        "EXPLAIN ANALYZE WITH d AS (DELETE FROM orders RETURNING 1) SELECT * FROM d",
+        "EXPLAIN ANALYZE SELECT pg_sleep(10)",
+        "EXPLAIN SELECT set_config('enable_seqscan', 'off', false)",
+        "EXPLAIN CREATE TABLE t AS SELECT 1",
+        "EXPLAIN (ANALYZE)",
+        "SHOW (work_mem)",
+        "DELETE FROM orders",
+    ]
+    for q in rejected:
+        with pytest.raises(DiagnosticToolError):
+            _ensure_baseline_read_only(q)

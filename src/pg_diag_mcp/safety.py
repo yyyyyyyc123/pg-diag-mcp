@@ -412,7 +412,7 @@ def validate_index_ddl(ddl: str) -> str:
             error_code=ErrorCode.INVALID_INDEX_DDL,
             message="Candidate index DDL cannot be empty.",
             hint="Provide a valid 'CREATE INDEX ... ON table (...)' statement.",
-            next_action="Pass 1 to 5 valid CREATE INDEX statements in index_ddls.",
+            next_action="Pass 1 to 3 valid CREATE INDEX statements in index_ddls.",
         )
 
     try:

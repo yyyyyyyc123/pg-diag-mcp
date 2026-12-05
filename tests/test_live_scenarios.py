@@ -251,9 +251,11 @@ def test_tool_connections_never_prepare_statements(runner: ScenarioRunner) -> No
                     cur.fetchall()
             with db.readonly_sandbox() as cur:
                 cur.execute("SELECT count(*) AS n FROM pg_prepared_statements")
-                assert cur.fetchone()["n"] == 0
+                prepared = cur.fetchone()["n"]
         finally:
             db.close()
+    # asserted outside the sandbox, which would wrap an AssertionError in DiagnosticToolError
+    assert prepared == 0
 
 
 @pytest.mark.parametrize(
@@ -481,14 +483,32 @@ def test_config_reset_forms_and_cost_ranges(
         assert res.details["applied"]["session_settings"] == {"random_page_cost": "1.1"}
 
 
-def test_rewrite_hiding_set_config_is_rejected(runner: ScenarioRunner) -> None:
+@pytest.mark.parametrize(
+    "predicate", ["status || '' = $1", "lower(status) = lower($1)", "coalesce(status, '') = $1"]
+)
+def test_statistics_hiding_rewrite_is_not_accepted_on_stale_statistics(
+    runner: ScenarioRunner, predicate: str
+) -> None:
+    """Result-equivalent rewrites that make dev_003 fast by hiding `status` from its stale
+    statistics score 0: `rewrite` is not an accepted fix type for that root cause."""
     scenario = _scenario("dev_003_orders_status_stale_stats")
+    rewritten = scenario.target.sql.replace("status = $1", predicate)
+    assert rewritten != scenario.target.sql
+    res = grade_submission(runner, scenario, _sub("stale_or_missing_statistics", "rewrite", rewritten))
+    assert res.status == "fail", (res.status, res.reason)  # well-formed, wrong kind of fix
+    assert "not accepted for this root cause" in res.reason
+    assert res.baseline_blocks is None  # rejected before any clone work
+
+
+def test_rewrite_hiding_set_config_is_rejected(runner: ScenarioRunner) -> None:
+    # dev_001 accepts rewrites (dev_003 rejects every rewrite by its root cause first)
+    scenario = _scenario("dev_001_orders_by_user_missing_index")
     for fn in ("set_config", "pg_catalog.SET_CONFIG"):
         res = grade_submission(
             runner,
             scenario,
             _sub(
-                "stale_or_missing_statistics",
+                "missing_or_suboptimal_index",
                 "rewrite",
                 scenario.target.sql.replace(
                     " ORDER BY", f" AND {fn}('enable_bitmapscan', 'off', true) IS NOT NULL ORDER BY"

@@ -451,3 +451,57 @@ def test_self_check_retries_timing_once_and_only_warns_on_absolute_floor(monkeyp
     # a fast machine (baseline under the floor) only warns
     rep = run([(5.0, 0.2)])
     assert rep["ok"] and any("baseline" in w for w in rep["warnings"])
+
+
+def test_allowed_fix_types_default_by_root_cause_and_override(tmp_path: Path) -> None:
+    from pg_diag_mcp.bench.scenarios import DEFAULT_ALLOWED_FIX_TYPES
+
+    def write(root_cause: str, extra: str = "", ref_type: str = "maintenance") -> Path:
+        d = tmp_path / "dev" / "dev_995_f"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "scenario.toml").write_text(
+            f'id = "dev_995_f"\nsplit = "dev"\nroot_cause = "{root_cause}"\n'
+            '[[workload]]\nsql = "SELECT 1"\ntarget = true\n'
+            f"[grading]\nmin_reduction_pct = 60\n{extra}"
+            f'[grading.reference_fix]\nfix_type = "{ref_type}"\nstatements = ["ANALYZE t"]\n',
+            encoding="utf-8",
+        )
+        return d
+
+    # statistics faults: a rewrite cannot refresh statistics, so it is not accepted by default
+    stats = load_scenario(write("stale_or_missing_statistics"))
+    assert stats.grading.allowed_fix_types == ("index", "maintenance", "config")
+    assert "rewrite" not in DEFAULT_ALLOWED_FIX_TYPES[stats.root_cause]
+    # every other root cause accepts all four by default
+    assert load_scenario(write("missing_or_suboptimal_index")).grading.allowed_fix_types == (
+        "index", "rewrite", "maintenance", "config")
+    # a scenario may override (order normalised)
+    over = load_scenario(write("stale_or_missing_statistics", 'allowed_fix_types = ["maintenance", "rewrite"]\n'))
+    assert over.grading.allowed_fix_types == ("rewrite", "maintenance")
+    for bad in ('[]', '["rewrite", "rewrite"]', '["hint"]', '"rewrite"'):
+        with pytest.raises(ScenarioError, match="allowed_fix_types"):
+            load_scenario(write("stale_or_missing_statistics", f"allowed_fix_types = {bad}\n"))
+    # the reference (and alternates) must be of an accepted type, or the scenario cannot pass
+    with pytest.raises(ScenarioError, match="does not accept"):
+        load_scenario(write("stale_or_missing_statistics", ref_type="rewrite"))
+
+
+def test_disallowed_fix_type_is_graded_fail_before_any_clone_work() -> None:
+    from pg_diag_mcp.bench.grader import grade_submission
+
+    class _NoClone:
+        def prepared_clone(self, *a, **k):  # pragma: no cover - must never be reached
+            raise AssertionError("a disallowed fix type must not touch the database")
+
+    s = next(x for x in discover_scenarios() if x.id == "dev_003_orders_status_stale_stats")
+    res = grade_submission(
+        _NoClone(),  # type: ignore[arg-type]
+        s,
+        {"root_cause": "stale_or_missing_statistics", "fix_type": "rewrite",
+         "statements": [s.target.sql], "rationale": "x"},
+    )
+    assert res.status == "fail" and res.metric == s.grading.metric and res.root_cause_correct
+    assert "not accepted for this root cause" in res.reason
+    # dev_003 documents the statistics-hiding rewrites as negatives
+    rewrites = [n for n in s.grading.negative_fixes if n.fix_type == "rewrite"]
+    assert any("status || ''" in n.statements[0] for n in rewrites)

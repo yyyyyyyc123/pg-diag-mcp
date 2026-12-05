@@ -11,6 +11,7 @@ Modeled after common community single-query PostgreSQL MCP servers (e.g., `@mode
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import sqlglot
@@ -19,14 +20,53 @@ from sqlglot.errors import ParseError
 from pg_diag_mcp.db import DatabaseManager
 from pg_diag_mcp.errors import DiagnosticToolError, ErrorCode
 from pg_diag_mcp.safety import (
-    _FORBIDDEN_FUNCTION_PREFIXES,
-    _FORBIDDEN_FUNCTIONS,
     StatementKind,
     analyze_sql,
 )
 
 BASELINE_FALLBACK_CHAR_LIMIT = 50_000
 BASELINE_MAX_FETCH_ROWS = 5_000
+
+
+# `EXPLAIN [ ( option [, ...] ) ] statement` or the legacy `EXPLAIN [ANALYZE] [VERBOSE] statement`.
+_EXPLAIN_HEAD_RE = re.compile(
+    r"^\s*EXPLAIN\b\s*(?:\((?:[^()'\"]|'[^']*')*\)\s*)?(?:(?:ANALYZE|ANALYSE|VERBOSE)\b\s*)*",
+    re.IGNORECASE,
+)
+# SHOW name | SHOW ALL | SHOW TIME ZONE | SHOW TRANSACTION ISOLATION LEVEL ...: bare words only.
+_SHOW_RE = re.compile(r"^\s*SHOW(?:\s+[A-Za-z_][A-Za-z0-9_.]*)+\s*;?\s*$", re.IGNORECASE)
+
+
+def _forbidden(message: str) -> DiagnosticToolError:
+    return DiagnosticToolError(
+        error_code=ErrorCode.SQL_FORBIDDEN_STATEMENT_TYPE,
+        message=message,
+        hint="Database connection is strictly read-only.",
+        next_action="Run read-only SELECT, SHOW, or EXPLAIN SELECT queries only.",
+    )
+
+
+def _ensure_baseline_read_only(cleaned: str) -> None:
+    """Same AST guard (`analyze_sql`) for a plain query and for the statement inside EXPLAIN.
+
+    Substring matching used to reject harmless queries whose identifiers or string literals
+    merely contained a keyword or a function name (e.g. `ORDER BY last_update DESC` matched
+    "UPDATE "), which Profile E alone suffered from.
+    """
+    if _SHOW_RE.match(cleaned):
+        return
+    if re.match(r"^\s*SHOW\b", cleaned, re.IGNORECASE):
+        raise _forbidden("SHOW accepts a setting name (or ALL) only.")
+    head = _EXPLAIN_HEAD_RE.match(cleaned)
+    inner = cleaned[head.end():] if head else cleaned
+    if head and not inner.strip():
+        raise _forbidden("EXPLAIN needs a statement to explain.")
+    analyzed = analyze_sql(inner)  # raises on forbidden functions, multi-statement, syntax
+    if analyzed.kind != StatementKind.READ:
+        raise _forbidden(
+            "Only read-only SELECT, SHOW, or EXPLAIN SELECT queries are permitted"
+            + (" (EXPLAIN of DML/DDL is blocked)." if head else ".")
+        )
 
 
 def _json_len(payload: dict[str, Any]) -> int:
@@ -67,39 +107,7 @@ def run_raw_execute_sql(
             next_action="Execute one read-only SQL query at a time.",
         )
 
-    upper_prefix = cleaned.lstrip().upper()
-    is_explain_or_show = upper_prefix.startswith(("EXPLAIN ", "EXPLAIN(", "SHOW "))
-    if not is_explain_or_show:
-        analyzed = analyze_sql(cleaned)
-        if analyzed.kind != StatementKind.READ:
-            raise DiagnosticToolError(
-                error_code=ErrorCode.SQL_FORBIDDEN_STATEMENT_TYPE,
-                message="Only read-only SELECT, SHOW, or EXPLAIN queries are permitted.",
-                hint="DDL, DML mutations, VACUUM, and ANALYZE are blocked in read-only mode.",
-                next_action="Include remediation DDL/maintenance statements in submit_diagnosis.",
-            )
-    elif any(
-        kw in upper_prefix
-        for kw in (
-            "DROP ",
-            "ALTER ",
-            "CREATE ",
-            "TRUNCATE ",
-            "VACUUM ",
-            "INSERT ",
-            "UPDATE ",
-            "DELETE ",
-            "MERGE ",
-        )
-    ) or any(
-        fn in cleaned.lower() for fn in (*_FORBIDDEN_FUNCTIONS, *_FORBIDDEN_FUNCTION_PREFIXES)
-    ):
-        raise DiagnosticToolError(
-            error_code=ErrorCode.SQL_FORBIDDEN_STATEMENT_TYPE,
-            message="Mutating statements, DDL, maintenance commands, and side-effect functions are forbidden.",
-            hint="Database connection is strictly read-only.",
-            next_action="Run read-only catalog or EXPLAIN SELECT queries only.",
-        )
+    _ensure_baseline_read_only(cleaned)
 
     with db.readonly_sandbox() as cur:
         cur.execute(cleaned)
