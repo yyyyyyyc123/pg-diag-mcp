@@ -25,6 +25,7 @@ _PROTECTED_ROOT_KEYS = frozenset(
         "truncated_paths",
         "truncation_hint",
         "hidden_own_role_statements",
+        "hidden_own_role_total_time_ms",
         "hidden_own_role_note",
     }
 )

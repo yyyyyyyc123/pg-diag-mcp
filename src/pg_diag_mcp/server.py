@@ -376,8 +376,9 @@ def _register_ergonomic_tools(mcp: MCPServer, svc: DiagnosticService) -> None:
 
         OWN-ROLE FILTER: with include_system=False (default), statements executed by your own
         database role (your EXPLAIN / comparison runs) are hidden; `hidden_own_role_statements`
-        reports how many. If `hidden_own_role_note` appears, the application probably shares
-        your role: retry with include_system=True.
+        reports how many. Only if `hidden_own_role_note` appears (nothing from any other role
+        is visible) does the application probably share your role: then retry with
+        include_system=True. Otherwise do not widen — you would only see your own executions.
 
         WHEN NOT TO USE:
         - Do NOT call when you already have the target slow SQL text — go straight to
@@ -621,8 +622,9 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
 
         OWN-ROLE FILTER: with include_system=False (default), statements executed by your own
         database role (your EXPLAIN / comparison runs) are hidden; `hidden_own_role_statements`
-        reports how many. If `hidden_own_role_note` appears, the application probably shares
-        your role: retry with include_system=True.
+        reports how many. Only if `hidden_own_role_note` appears (nothing from any other role
+        is visible) does the application probably share your role: then retry with
+        include_system=True. Otherwise do not widen — you would only see your own executions.
 
         WHEN NOT TO USE:
         - Do NOT call when you already have the target slow SQL text — go straight to

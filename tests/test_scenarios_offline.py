@@ -119,7 +119,7 @@ def test_scenario_id_must_match_directory(tmp_path: Path) -> None:
 def test_find_slow_queries_hides_callers_own_statements_by_default() -> None:
     def handler(query: str, params: object) -> tuple[list[dict[str, object]], None]:
         if "AS hidden_statements" in query:
-            return [{"hidden_statements": 4, "hidden_ms": 900.0, "visible_ms": 12.5}], None
+            return [{"hidden_statements": 4, "hidden_ms": 900.0, "visible_statements": 0}], None
         return [], None
 
     db = FakeDatabaseManager(handler=handler)
@@ -129,20 +129,23 @@ def test_find_slow_queries_hides_callers_own_statements_by_default() -> None:
     count = next(q for q in stmts if "AS hidden_statements" in q)
     assert "userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user)" in main
     assert "FILTER (WHERE userid = (SELECT oid FROM pg_roles WHERE rolname = current_user))" in count
+    assert "AS visible_statements" in count
     # The agent is told how much was hidden (a deployment may share one role with the app).
     assert out["queries"] == []
     assert out["hidden_own_role_statements"] == 4
     assert out["hidden_own_role_total_time_ms"] == 900.0
     assert "include_system=True" in out["hidden_own_role_note"]
 
-    # Only cheap own probes hidden -> counted, but no note (no false alarm on every call).
+    # Other roles' statements are visible -> counted, but no note, however much time the
+    # agent's own executions took (compare_queries re-runs slow originals under its role).
     def quiet(query: str, params: object) -> tuple[list[dict[str, object]], None]:
         if "AS hidden_statements" in query:
-            return [{"hidden_statements": 3, "hidden_ms": 1.2, "visible_ms": 800.0}], None
+            return [{"hidden_statements": 3, "hidden_ms": 50_000.0, "visible_statements": 4}], None
         return [], None
 
     out_quiet = run_find_slow_queries(FakeDatabaseManager(handler=quiet))
     assert out_quiet["hidden_own_role_statements"] == 3
+    assert out_quiet["hidden_own_role_total_time_ms"] == 50_000.0
     assert "hidden_own_role_note" not in out_quiet
 
     db2 = FakeDatabaseManager(handler=handler)

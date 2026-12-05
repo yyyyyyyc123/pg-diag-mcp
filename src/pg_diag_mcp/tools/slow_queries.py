@@ -97,7 +97,7 @@ def run_find_slow_queries(
 
         hidden_own_role = 0
         hidden_ms = 0.0
-        visible_ms = 0.0
+        visible_statements = 0
         if not include_system:
             own = own_role_clause.removeprefix("AND ")
             cur.execute(
@@ -105,7 +105,7 @@ def run_find_slow_queries(
                 SELECT
                     count(*) FILTER (WHERE {own}) AS hidden_statements,
                     coalesce(sum(total_exec_time) FILTER (WHERE {own}), 0)::float8 AS hidden_ms,
-                    coalesce(sum(total_exec_time) FILTER (WHERE NOT ({own})), 0)::float8 AS visible_ms
+                    count(*) FILTER (WHERE NOT ({own})) AS visible_statements
                 FROM pg_stat_statements
                 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
                   AND calls >= %s
@@ -117,7 +117,7 @@ def run_find_slow_queries(
             hidden_row = cur.fetchone() or {}
             hidden_own_role = int(hidden_row.get("hidden_statements") or 0)
             hidden_ms = float(hidden_row.get("hidden_ms") or 0.0)
-            visible_ms = float(hidden_row.get("visible_ms") or 0.0)
+            visible_statements = int(hidden_row.get("visible_statements") or 0)
 
         # Fetch page_size + 1 to detect whether another page exists
         order_sql = _ORDER_EXPR[sort_by]
@@ -198,14 +198,16 @@ def run_find_slow_queries(
     if not include_system:
         payload["hidden_own_role_statements"] = hidden_own_role
         payload["hidden_own_role_total_time_ms"] = round(hidden_ms, 3)
-        # Own diagnostic probes are cheap; hidden time exceeding the visible workload means the
-        # application most likely connects with this same role.
-        if hidden_own_role and hidden_ms > visible_ms:
+        # Warn only when NOTHING from any other role is visible. A time comparison is not
+        # usable: compare_queries' result-fingerprint wrapper re-executes the (slow) original
+        # under this role with its own queryid, so a few comparisons would out-weigh a
+        # low-frequency workload and trigger a false alarm that steers the agent to
+        # include_system=True, i.e. into its own executions.
+        if hidden_own_role and visible_statements == 0:
             payload["hidden_own_role_note"] = (
-                f"{hidden_own_role} statement(s) executed by the current database role are hidden "
-                f"and account for more execution time ({hidden_ms:.0f} ms) than all visible "
-                f"statements ({visible_ms:.0f} ms). The application probably shares this role: "
-                "retry with include_system=True."
+                f"No statements from other database roles are recorded, but {hidden_own_role} "
+                "statement(s) executed by the current role are hidden. The application probably "
+                "shares this role: retry with include_system=True."
             )
     return finalize_response(
         payload,

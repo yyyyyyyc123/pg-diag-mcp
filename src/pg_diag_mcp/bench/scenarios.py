@@ -274,8 +274,10 @@ class ScenarioRunner:
         readonly_base_dsn: str = DEFAULT_READONLY_DSN,
         app_base_dsn: str = DEFAULT_APP_DSN,
         template_db: str = "bench_template",
+        reference_stats_file: Path = DEFAULT_REFERENCE_STATS,
     ) -> None:
         self.admin_dsn = admin_dsn
+        self.reference_stats_file = reference_stats_file
         self.readonly_base_dsn = readonly_base_dsn
         self.app_base_dsn = app_base_dsn
         self.template_db = template_db
@@ -296,6 +298,8 @@ class ScenarioRunner:
         Planner stats (and every scenario's post_analyze_stats.json) were generated for one
         seed scale; importing them over a differently sized template would silently change
         plans and grades. Checked on the untouched clone (before setup), once per file.
+        Only the template's reference stats are checked: a scenario may deliberately ship a
+        stale `stats_file` whose row counts are *supposed* to disagree with the data.
         """
         if stats_file in self._verified_stats_files:
             return
@@ -432,7 +436,7 @@ class ScenarioRunner:
         with self.manager.isolated_trial_db(
             template_db=self.template_db, prefix=prefix, strategy=strategy
         ) as clone:
-            self.verify_stats_match_data(clone, scenario.stats_file)
+            self.verify_stats_match_data(clone, self.reference_stats_file)
             self.apply_setup(clone, scenario)
             yield clone
 

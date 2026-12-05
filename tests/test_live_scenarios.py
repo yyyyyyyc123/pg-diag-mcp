@@ -294,15 +294,21 @@ def test_stats_file_from_another_scale_is_rejected(runner: ScenarioRunner) -> No
     from pg_diag_mcp.bench.scenarios import REPO_ROOT, ScenarioError
 
     small = REPO_ROOT / "data" / "reference_stats" / "ecommerce_small.json"
-    scenario = dataclasses.replace(_scenario("dev_001_orders_by_user_missing_index"), stats_file=small)
-    fresh = ScenarioRunner(
+    scenario = _scenario("dev_001_orders_by_user_missing_index")
+    # Template seeded at `medium` but the runner is told the reference is `small` -> refuse.
+    wrong_ref = ScenarioRunner(
         admin_dsn=runner.admin_dsn,
         readonly_base_dsn=runner.readonly_base_dsn,
         app_base_dsn=runner.app_base_dsn,
+        reference_stats_file=small,
     )
     with pytest.raises(ScenarioError, match="does not match the seeded data"):
-        with fresh.prepared_clone(scenario, prefix="it_scale"):
+        with wrong_ref.prepared_clone(scenario, prefix="it_scale"):
             pass
+    # A scenario may deliberately ship stale stats whose row counts disagree with the data.
+    stale = dataclasses.replace(scenario, stats_file=small)
+    with runner.prepared_clone(stale, prefix="it_stale_ok") as clone:
+        assert clone.db_name.startswith("it_stale_ok")
 
 
 def test_shared_role_deployment_gets_a_note(runner: ScenarioRunner) -> None:
@@ -330,3 +336,34 @@ def test_shared_role_deployment_gets_a_note(runner: ScenarioRunner) -> None:
     assert out["hidden_own_role_statements"] >= 1
     assert "include_system=True" in out["hidden_own_role_note"]
     assert any("FROM orders WHERE user_id" in q["sql"] for q in widened["queries"])
+
+
+def test_repeated_compare_queries_do_not_raise_shared_role_note(runner: ScenarioRunner) -> None:
+    """Regression: 3 compare_queries on dev_003 used to out-weigh the 6-call workload."""
+    from pg_diag_mcp.config import ServerConfig
+    from pg_diag_mcp.db import DatabaseManager
+    from pg_diag_mcp.tools.query_comparator import run_compare_queries
+    from pg_diag_mcp.tools.slow_queries import run_find_slow_queries
+
+    scenario = _scenario("dev_003_orders_status_stale_stats")
+    with runner.trial(scenario, prefix="it_noalarm") as env:
+        db = DatabaseManager(ServerConfig(dsn=env.clone.readonly_dsn))
+        try:
+            outs = []
+            for _ in range(4):
+                run_compare_queries(
+                    db,
+                    original_sql=scenario.target.sql,
+                    rewritten_sql=scenario.target.sql,
+                    params=scenario.grading.target_params,
+                )
+                outs.append(run_find_slow_queries(db))
+        finally:
+            db.close()
+    app_time = sum(r["total_exec_time_ms"] for r in env.ranking)
+    # The agent's own re-executions exceed the whole workload's time ...
+    assert outs[-1]["hidden_own_role_total_time_ms"] > app_time
+    for out in outs:
+        # ... yet no note, and the target stays #1 in the filtered ranking.
+        assert "hidden_own_role_note" not in out
+        assert out["queries"][0]["query_id"] == env.target_query_id
