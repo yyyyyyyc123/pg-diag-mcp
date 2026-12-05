@@ -60,8 +60,6 @@ _FORBIDDEN_FUNCTIONS = frozenset(
         "lo_unlink",
         "dblink",
         "dblink_exec",
-        "pg_advisory_lock",
-        "pg_advisory_xact_lock",
         "pg_stat_reset",
         "pg_stat_statements_reset",
         # set_config() changes GUCs from inside a SELECT. Changes are rolled back with each
@@ -88,6 +86,18 @@ _FORBIDDEN_FUNCTIONS = frozenset(
         "ts_rewrite",
     }
 )
+
+# Whole families blocked by name prefix, so no variant slips through. Session-level advisory
+# locks (pg_advisory_lock, pg_try_advisory_lock, ..._shared) survive the sandbox ROLLBACK and
+# would stay held on the pooled connection until the MCP process exits, blocking any
+# application that uses the same lock key. The pool also releases them on check-in (db.py).
+_FORBIDDEN_FUNCTION_PREFIXES = ("pg_advisory", "pg_try_advisory")
+
+
+def is_forbidden_function(name: str) -> bool:
+    lowered = name.lower()
+    return lowered in _FORBIDDEN_FUNCTIONS or lowered.startswith(_FORBIDDEN_FUNCTION_PREFIXES)
+
 
 _WRITE_DML_NODES = (exp.Insert, exp.Update, exp.Delete, exp.Merge)
 _READ_ROOT_NODES = (exp.Select, exp.Union, exp.Intersect, exp.Except, exp.Subquery)
@@ -302,7 +312,7 @@ def analyze_sql(sql_text: str) -> AnalyzedSQL:
 
     # Check forbidden side-effect / admin functions anywhere in AST
     fn_names = _extract_function_names(root)
-    bad_fns = sorted(fn_names & _FORBIDDEN_FUNCTIONS)
+    bad_fns = sorted(fn for fn in fn_names if is_forbidden_function(fn))
     if bad_fns:
         raise DiagnosticToolError(
             error_code=ErrorCode.SQL_FORBIDDEN_FUNCTION,

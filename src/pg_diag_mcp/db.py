@@ -63,6 +63,14 @@ class DatabaseManager:
         # exact column types (timestamptz, uuid, bigint, numeric, varchar) on `$n` bindings.
         conn.adapters.register_dumper(str, StrDumperUnknown)
 
+    @staticmethod
+    def _reset_connection(conn: psycopg.Connection[Any]) -> None:
+        # Runs on every check-in (after the sandbox ROLLBACK). Session-level advisory locks
+        # are not released by ROLLBACK; the SQL guard blocks the pg_advisory* functions and
+        # this is the second line of defence. An exception here makes the pool discard the
+        # connection, which also releases everything it held.
+        conn.execute("SELECT pg_advisory_unlock_all()")
+
     def _ensure_pool(self) -> ConnectionPool:
         if self._pool is None:
             self._pool = ConnectionPool(
@@ -71,6 +79,7 @@ class DatabaseManager:
                 max_size=self.config.pool_max_size,
                 kwargs={"autocommit": True, "row_factory": dict_row},
                 configure=self._configure_connection,
+                reset=self._reset_connection,
                 open=True,
             )
         return self._pool

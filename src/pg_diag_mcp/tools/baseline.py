@@ -18,7 +18,12 @@ from sqlglot.errors import ParseError
 
 from pg_diag_mcp.db import DatabaseManager
 from pg_diag_mcp.errors import DiagnosticToolError, ErrorCode
-from pg_diag_mcp.safety import _FORBIDDEN_FUNCTIONS, StatementKind, analyze_sql
+from pg_diag_mcp.safety import (
+    _FORBIDDEN_FUNCTION_PREFIXES,
+    _FORBIDDEN_FUNCTIONS,
+    StatementKind,
+    analyze_sql,
+)
 
 BASELINE_FALLBACK_CHAR_LIMIT = 50_000
 BASELINE_MAX_FETCH_ROWS = 5_000
@@ -86,7 +91,9 @@ def run_raw_execute_sql(
             "DELETE ",
             "MERGE ",
         )
-    ) or any(fn in cleaned.lower() for fn in _FORBIDDEN_FUNCTIONS):
+    ) or any(
+        fn in cleaned.lower() for fn in (*_FORBIDDEN_FUNCTIONS, *_FORBIDDEN_FUNCTION_PREFIXES)
+    ):
         raise DiagnosticToolError(
             error_code=ErrorCode.SQL_FORBIDDEN_STATEMENT_TYPE,
             message="Mutating statements, DDL, maintenance commands, and side-effect functions are forbidden.",

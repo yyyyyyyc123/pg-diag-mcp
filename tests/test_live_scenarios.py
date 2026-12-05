@@ -513,3 +513,32 @@ def test_sandbox_restores_timeouts_before_every_statement() -> None:
             )
     finally:
         db.close()
+
+
+def test_pooled_connection_releases_session_advisory_locks() -> None:
+    """A session-level advisory lock taken inside a sandbox (raw cursor, bypassing the SQL
+    guard) is released when the connection returns to the pool, even though the sandbox
+    ROLLBACK alone does not release it."""
+    from pg_diag_mcp.config import ServerConfig
+    from pg_diag_mcp.db import DatabaseManager
+
+    dsn = os.environ.get("PG_DIAG_DSN", DEFAULT_READONLY_DSN)
+    key = 424242
+    db = DatabaseManager(ServerConfig(dsn=dsn))
+    try:
+        with db.readonly_sandbox() as cur:
+            cur.execute(
+                "SELECT pg_try_advisory_lock(%s) AS a, pg_try_advisory_lock_shared(%s) AS b",
+                (key, key + 1),
+            )
+            assert cur.fetchone() == {"a": True, "b": True}
+            pid = cur.connection.info.backend_pid
+        with psycopg.connect(dsn, autocommit=True) as other:
+            held = other.execute(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = %s", (pid,)
+            ).fetchone()
+            assert held == (0,)
+            assert other.execute("SELECT pg_try_advisory_lock(%s)", (key,)).fetchone() == (True,)
+            other.execute("SELECT pg_advisory_unlock_all()")
+    finally:
+        db.close()

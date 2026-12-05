@@ -166,3 +166,25 @@ def test_sql_string_executing_functions_are_forbidden(sql_text: str) -> None:
     assert exc_info.value.error_code == ErrorCode.SQL_FORBIDDEN_FUNCTION
     # plain XML / full-text functions that do not execute SQL strings stay allowed
     assert analyze_sql("SELECT to_tsvector('a b'), xmlelement(name x, 1)") is not None
+
+
+@pytest.mark.parametrize(
+    "sql_text",
+    [
+        "SELECT pg_advisory_lock(1)",
+        "SELECT pg_try_advisory_lock(424242)",
+        "SELECT pg_advisory_lock_shared(1)",
+        "SELECT pg_try_advisory_lock_shared(1, 2)",
+        "SELECT pg_advisory_xact_lock(1)",
+        "SELECT pg_try_advisory_xact_lock_shared(1)",
+        "SELECT pg_catalog.PG_TRY_ADVISORY_LOCK(1)",
+        "SELECT * FROM orders WHERE pg_try_advisory_lock(id)",
+        "SELECT pg_advisory_unlock_all()",
+    ],
+)
+def test_advisory_lock_family_is_forbidden(sql_text: str) -> None:
+    """Session-level advisory locks survive the sandbox ROLLBACK, so the whole family is
+    blocked by name prefix rather than one function at a time."""
+    with pytest.raises(DiagnosticToolError) as exc_info:
+        analyze_sql(sql_text)
+    assert exc_info.value.error_code == ErrorCode.SQL_FORBIDDEN_FUNCTION
