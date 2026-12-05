@@ -39,7 +39,7 @@ Primary grading executes `statements` on an isolated cloned database to measure 
 - **`B` (-Hints)**: Identical to `A`, except `hint` and `next_action` are stripped from errors.
 - **`C` (-Budget)**: Identical to `A`, except output truncation and pagination caps are disabled.
 - **`D` (-Coarse)**: Identical error guidance, budgets and description guidance to `A`, but split into 13 fine-grained single-view tools.
-- **`E` (Community Single-Tool Baseline)**: Modeled after standard community PostgreSQL MCP servers exposing a single read-only `execute_sql` tool, equipped with a **50,000-character fallback output truncation** to prevent catastrophic context-window overflow. Unlike `find_slow_queries` (which hides the caller's own statements by default), raw `pg_stat_statements` reads in `E` also show the agent's own executions — as in real community servers.
+- **`E` (Community Single-Tool Baseline)**: Modeled after standard community PostgreSQL MCP servers exposing a single read-only `execute_sql` tool, equipped with a **50,000-character fallback output truncation** to prevent catastrophic context-window overflow. Unlike `find_slow_queries` (which hides the caller's own statements by default, reports how many it hid, and warns when the application seems to share the diagnostic role), raw `pg_stat_statements` reads in `E` also show the agent's own executions — as in real community servers.
 
 ## Quick Start (MCP Server)
 

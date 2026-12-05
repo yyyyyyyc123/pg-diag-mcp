@@ -3,7 +3,7 @@
 Usage:
   python scripts/scenario_ctl.py list [--split dev|blind]
   python scripts/scenario_ctl.py validate [SCENARIO_ID ...] [--split dev|blind]
-  python scripts/scenario_ctl.py gen-post-analyze SCENARIO_ID   # reference machine only
+  python scripts/scenario_ctl.py gen-post-analyze SCENARIO_ID [...]   # reference machine only
   python scripts/scenario_ctl.py trial SCENARIO_ID [--profile A]  # print a ready trial env
 
 `validate` checks, on fresh clones: the workload ranks the target query #1 by total time and
@@ -90,15 +90,14 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
 def cmd_gen_post_analyze(args: argparse.Namespace) -> int:
     runner = _runner()
-    (scenario,) = _select([args.id], None)
-    if scenario.grading.post_analyze_stats is None:
-        raise SystemExit(f"{scenario.id}: set grading.post_analyze_stats in scenario.toml first")
-    with runner.prepared_clone(scenario, prefix="postanalyze") as clone:
-        with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
-            cur.execute("ANALYZE")
-        snap = export_stats_snapshot(clone.admin_dsn)
-    out = save_stats_snapshot(snap, scenario.grading.post_analyze_stats)
-    print(f"[scenario] wrote {out}")
+    for scenario in _select(args.ids, None):
+        assert scenario.grading.post_analyze_stats is not None
+        with runner.prepared_clone(scenario, prefix="postanalyze") as clone:
+            with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
+                cur.execute("ANALYZE")
+            snap = export_stats_snapshot(clone.admin_dsn)
+        out = save_stats_snapshot(snap, scenario.grading.post_analyze_stats)
+        print(f"[scenario] wrote {out}")
     return 0
 
 
@@ -137,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_validate)
 
     p = sub.add_parser("gen-post-analyze")
-    p.add_argument("id")
+    p.add_argument("ids", nargs="+")
     p.set_defaults(func=cmd_gen_post_analyze)
 
     p = sub.add_parser("trial")

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+from psycopg import sql
 from psycopg.types.string import StrDumperUnknown
 
 from pg_diag_mcp.bench.db_manager import (
@@ -39,7 +40,7 @@ from pg_diag_mcp.bench.db_manager import (
     replace_dsn_dbname,
     validate_identifier,
 )
-from pg_diag_mcp.bench.stats_io import restore_stats_file
+from pg_diag_mcp.bench.stats_io import load_stats_snapshot, restore_stats_file
 from pg_diag_mcp.models import FixType, RootCauseCategory
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -99,7 +100,7 @@ class GradingSpec:
     min_buffer_reduction_pct: float
     reference_fix: ReferenceFix
     negative_fixes: list[ReferenceFix] = field(default_factory=list)
-    post_analyze_stats: Path | None = None
+    post_analyze_stats: Path | None = None  # defaults to <scenario dir>/post_analyze_stats.json
 
 
 @dataclass(frozen=True)
@@ -196,7 +197,7 @@ def load_scenario(path: str | Path) -> Scenario:
             _parse_fix(n, f"{sid}.grading.negative_fixes[{i}]")
             for i, n in enumerate(g.get("negative_fixes") or [])
         ],
-        post_analyze_stats=(base_dir / post_rel).resolve() if post_rel else None,
+        post_analyze_stats=(base_dir / (post_rel or "post_analyze_stats.json")).resolve(),
     )
 
     return Scenario(
@@ -250,6 +251,10 @@ class TrialEnv:
 
 def _connect_with_unknown_str(dsn: str) -> psycopg.Connection[Any]:
     conn = psycopg.connect(dsn, autocommit=True)
+    # psycopg 3 auto-prepares a statement after 5 executions (prepare_threshold=5); the
+    # server may then switch to a GENERIC plan that ignores the parameter values, so the
+    # replayed plan could differ from what the agent sees with EXPLAIN. Never prepare.
+    conn.prepare_threshold = None
     # Send every parameter as an untyped literal so the server infers the column type;
     # this keeps $n parameter types (and therefore queryid) independent of Python types.
     conn.adapters.register_dumper(str, StrDumperUnknown)
@@ -276,6 +281,7 @@ class ScenarioRunner:
         self.template_db = template_db
         self.manager = TemplateCloneManager(admin_dsn, readonly_base_dsn)
         self._roles_ready = False
+        self._verified_stats_files: set[Path] = set()
 
     def _ensure_roles(self) -> None:
         if not self._roles_ready:
@@ -283,6 +289,39 @@ class ScenarioRunner:
             self._roles_ready = True
 
     # -- setup ---------------------------------------------------------------------
+
+    def verify_stats_match_data(self, clone: ClonedDatabase, stats_file: Path) -> None:
+        """Fail fast if the template was seeded at a different scale than `stats_file`.
+
+        Planner stats (and every scenario's post_analyze_stats.json) were generated for one
+        seed scale; importing them over a differently sized template would silently change
+        plans and grades. Checked on the untouched clone (before setup), once per file.
+        """
+        if stats_file in self._verified_stats_files:
+            return
+        snap = load_stats_snapshot(stats_file)
+        mismatches: list[str] = []
+        with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
+            for rel in snap.get("relations", []):
+                if rel.get("relkind") not in {"r", "p", "m"} or float(rel["reltuples"]) < 0:
+                    continue
+                cur.execute(
+                    sql.SQL("SELECT count(*) FROM {}.{}").format(
+                        sql.Identifier(rel["schemaname"]), sql.Identifier(rel["relname"])
+                    )
+                )
+                row = cur.fetchone()
+                actual = int(row[0]) if row else 0
+                expected = float(rel["reltuples"])
+                # ANALYZE's reltuples is an estimate for large tables: allow 2% (min 100 rows).
+                if abs(actual - expected) > max(100.0, 0.02 * expected):
+                    mismatches.append(f"{rel['relname']}: stats {expected:,.0f} vs data {actual:,}")
+        if mismatches:
+            raise ScenarioError(
+                f"Statistics file {stats_file.name} does not match the seeded data "
+                f"(was bench_template seeded at another scale?): " + "; ".join(mismatches)
+            )
+        self._verified_stats_files.add(stats_file)
 
     def apply_setup(self, clone: ClonedDatabase, scenario: Scenario) -> None:
         """index_sql -> stats import -> data_sql (this order is load-bearing, see module doc)."""
@@ -363,10 +402,9 @@ class ScenarioRunner:
         return str(qid)
 
     def verify_target_ranking(
-        self, clone: ClonedDatabase, scenario: Scenario
+        self, clone: ClonedDatabase, scenario: Scenario, qid: str
     ) -> tuple[str, list[dict[str, Any]]]:
         ranking = self.statement_ranking(clone)
-        qid = self.target_query_id(clone, scenario)
         if not any(r["query_id"] == qid for r in ranking):
             raise ScenarioError(
                 f"{scenario.id}: target queryid {qid} not found in pg_stat_statements after replay"
@@ -394,6 +432,7 @@ class ScenarioRunner:
         with self.manager.isolated_trial_db(
             template_db=self.template_db, prefix=prefix, strategy=strategy
         ) as clone:
+            self.verify_stats_match_data(clone, scenario.stats_file)
             self.apply_setup(clone, scenario)
             yield clone
 
@@ -406,7 +445,12 @@ class ScenarioRunner:
     ) -> Iterator[TrialEnv]:
         """Full trial environment: clone -> setup -> reset statements -> replay -> verify."""
         with self.prepared_clone(scenario, prefix=prefix, strategy=strategy) as clone:
+            # The queryid probe (EXPLAIN VERBOSE as bench_admin) is itself recorded by
+            # pg_stat_statements; run it BEFORE the reset so the agent can never spot the
+            # target via include_system=True. queryid depends only on the parse tree and
+            # relation OIDs, which are identical before and after replay.
+            target_qid = self.target_query_id(clone, scenario)
             self.reset_statement_stats(clone)
             self.replay_workload(clone, scenario)
-            query_id, ranking = self.verify_target_ranking(clone, scenario)
+            query_id, ranking = self.verify_target_ranking(clone, scenario, target_qid)
             yield TrialEnv(scenario=scenario, clone=clone, target_query_id=query_id, ranking=ranking)

@@ -374,6 +374,11 @@ def _register_ergonomic_tools(mcp: MCPServer, svc: DiagnosticService) -> None:
         - When the user has NOT given you a specific slow SQL query and asks you to discover
           top database bottlenecks.
 
+        OWN-ROLE FILTER: with include_system=False (default), statements executed by your own
+        database role (your EXPLAIN / comparison runs) are hidden; `hidden_own_role_statements`
+        reports how many. If `hidden_own_role_note` appears, the application probably shares
+        your role: retry with include_system=True.
+
         WHEN NOT TO USE:
         - Do NOT call when you already have the target slow SQL text — go straight to
           `get_query_context(sql=...)`.
@@ -613,6 +618,11 @@ def _register_fine_grained_tools(mcp: MCPServer, svc: DiagnosticService) -> None
         WHEN TO USE:
         - When the user has NOT given you a specific slow SQL query and asks you to discover
           top database bottlenecks.
+
+        OWN-ROLE FILTER: with include_system=False (default), statements executed by your own
+        database role (your EXPLAIN / comparison runs) are hidden; `hidden_own_role_statements`
+        reports how many. If `hidden_own_role_note` appears, the application probably shares
+        your role: retry with include_system=True.
 
         WHEN NOT TO USE:
         - Do NOT call when you already have the target slow SQL text — go straight to

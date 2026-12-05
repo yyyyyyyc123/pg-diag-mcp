@@ -16,7 +16,17 @@ FULL_SQL_MAX_CHARS = 2_400
 
 # Envelope keys that must never be dropped or corrupted during recursive budget trimming
 _PROTECTED_ROOT_KEYS = frozenset(
-    {"ok", "detail", "truncated", "next_cursor", "char_budget", "truncated_paths", "truncation_hint"}
+    {
+        "ok",
+        "detail",
+        "truncated",
+        "next_cursor",
+        "char_budget",
+        "truncated_paths",
+        "truncation_hint",
+        "hidden_own_role_statements",
+        "hidden_own_role_note",
+    }
 )
 # String values an agent must reuse or compare verbatim: never shortened by budget trimming
 _PROTECTED_STRING_KEYS = frozenset(

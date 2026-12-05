@@ -155,7 +155,178 @@ def test_fresh_mcp_process_sees_target_first_and_hides_its_own_queries(
         second_ids = [q["query_id"] for q in second["queries"]]
         assert len(second_ids) == len(set(second_ids)) == len(app_ids)
         assert set(second_ids) == app_ids
+        # Own probes are counted but cheap -> reported, no false "shared role" alarm.
+        assert second["hidden_own_role_statements"] > first["hidden_own_role_statements"]
+        assert "hidden_own_role_note" not in first and "hidden_own_role_note" not in second
         assert second["queries"][0]["query_id"] == env.target_query_id
         # Control: without the filter the agent's own executions do appear.
         unfiltered_ids = [q["query_id"] for q in unfiltered["queries"]]
         assert set(unfiltered_ids) - app_ids, "control run should expose mcp_readonly's statements"
+
+
+def _scenario(scenario_id: str) -> Any:
+    return next(s for s in DEV_SCENARIOS if s.id == scenario_id)
+
+
+def _sub(root_cause: str, fix_type: str, *statements: str) -> dict[str, Any]:
+    return {
+        "root_cause": root_cause,
+        "fix_type": fix_type,
+        "statements": list(statements),
+        "rationale": "regression test",
+    }
+
+
+def test_analyze_without_post_stats_is_ungradable_not_a_crash(
+    runner: ScenarioRunner, tmp_path: Any
+) -> None:
+    import dataclasses
+
+    base = _scenario("dev_002_products_heap_bloat")
+    # The committed scenario now grades VACUUM FULL ANALYZE normally ...
+    ok = grade_submission(
+        runner, base, _sub("table_or_index_bloat", "maintenance", "VACUUM FULL ANALYZE products")
+    )
+    assert ok.status == "pass", ok.reason
+    assert ok.details["applied"]["executed"] == ["VACUUM (FULL) products"]
+    # ... and a scenario lacking the file reports `ungradable` instead of raising.
+    missing = dataclasses.replace(
+        base,
+        grading=dataclasses.replace(base.grading, post_analyze_stats=tmp_path / "nope.json"),
+    )
+    res = grade_submission(
+        runner, missing, _sub("table_or_index_bloat", "maintenance", "VACUUM FULL ANALYZE products")
+    )
+    assert res.status == "ungradable" and "post_analyze_stats" in res.reason
+    with pytest.raises(Exception, match="post_analyze_stats"):
+        validate_scenario(runner, missing)
+
+
+def test_trial_leaves_no_runner_probe_in_pg_stat_statements(runner: ScenarioRunner) -> None:
+    scenario = _scenario("dev_001_orders_by_user_missing_index")
+    with runner.trial(scenario, prefix="it_leak") as env:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
+            rows = conn.execute(
+                """
+                SELECT r.rolname, s.query
+                FROM pg_stat_statements s JOIN pg_roles r ON r.oid = s.userid
+                WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = %s)
+                  AND r.rolname <> 'bench_app'
+                """,
+                (env.clone.db_name,),
+            ).fetchall()
+    # Nothing but the replayed application workload may be visible to the agent.
+    assert rows == [], rows
+
+
+def test_replay_connection_never_prepares_statements(runner: ScenarioRunner) -> None:
+    from pg_diag_mcp.bench.scenarios import _connect_with_unknown_str
+
+    with _connect_with_unknown_str(ADMIN_DSN) as conn, conn.cursor() as cur:
+        for _ in range(12):  # psycopg's default prepare_threshold is 5
+            cur.execute("SELECT %s::int + 1", ["1"])
+            cur.fetchall()
+        cur.execute("SELECT count(*) FROM pg_prepared_statements")
+        assert cur.fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "submission", "expected"),
+    [
+        # column-list ANALYZE imports only that column's precomputed stats -> still fixes it
+        ("dev_003_orders_status_stale_stats",
+         _sub("stale_or_missing_statistics", "maintenance", "ANALYZE orders (status)"), "pass"),
+        ("dev_003_orders_status_stale_stats",
+         _sub("stale_or_missing_statistics", "maintenance", "ANALYZE (VERBOSE) orders"), "pass"),
+        # an ANALYZE of an unrelated column must not fix it
+        ("dev_003_orders_status_stale_stats",
+         _sub("stale_or_missing_statistics", "maintenance", "ANALYZE orders (channel)"), "fail"),
+        # CLUSTER rewrites the heap like VACUUM FULL; REINDEX does not shrink the heap
+        ("dev_002_products_heap_bloat",
+         _sub("table_or_index_bloat", "maintenance", "CLUSTER products USING products_pkey"), "pass"),
+        ("dev_002_products_heap_bloat",
+         _sub("table_or_index_bloat", "maintenance", "REINDEX TABLE products"), "fail"),
+        # index + ANALYZE on the missing-index scenario
+        ("dev_001_orders_by_user_missing_index",
+         _sub("missing_or_suboptimal_index", "index", "CREATE INDEX ON orders (user_id)"), "pass"),
+    ],
+)
+def test_extended_maintenance_syntax_is_graded(
+    runner: ScenarioRunner, scenario_id: str, submission: dict[str, Any], expected: str
+) -> None:
+    res = grade_submission(runner, _scenario(scenario_id), submission)
+    assert res.status == expected, (res.status, res.reason, res.details.get("applied"))
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "VACUUM FULL pg_database",  # shared catalog, bare name
+        "REINDEX TABLE pg_authid",  # shared catalog, bare name
+        "CLUSTER pg_class USING pg_class_oid_index",
+        "VACUUM FULL products, pg_class",  # one bad target poisons the whole submission
+        "VACUUM FULL",  # database-wide rewrite of every catalog
+        "VACUUM (FULL --) products",
+        "REINDEX TABLE no_such_table",
+    ],
+)
+def test_maintenance_cannot_touch_system_or_shared_relations(
+    runner: ScenarioRunner, statement: str
+) -> None:
+    scenario = _scenario("dev_002_products_heap_bloat")
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
+        before = conn.execute(
+            "SELECT relfilenode FROM pg_class WHERE relname = 'pg_database'"
+        ).fetchone()
+    res = grade_submission(runner, scenario, _sub("table_or_index_bloat", "maintenance", statement))
+    assert res.status == "invalid_submission", (res.status, res.reason)
+    assert "applied" not in res.details  # rejected before anything was executed
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
+        after = conn.execute(
+            "SELECT relfilenode FROM pg_class WHERE relname = 'pg_database'"
+        ).fetchone()
+    assert before == after
+
+
+def test_stats_file_from_another_scale_is_rejected(runner: ScenarioRunner) -> None:
+    import dataclasses
+
+    from pg_diag_mcp.bench.scenarios import REPO_ROOT, ScenarioError
+
+    small = REPO_ROOT / "data" / "reference_stats" / "ecommerce_small.json"
+    scenario = dataclasses.replace(_scenario("dev_001_orders_by_user_missing_index"), stats_file=small)
+    fresh = ScenarioRunner(
+        admin_dsn=runner.admin_dsn,
+        readonly_base_dsn=runner.readonly_base_dsn,
+        app_base_dsn=runner.app_base_dsn,
+    )
+    with pytest.raises(ScenarioError, match="does not match the seeded data"):
+        with fresh.prepared_clone(scenario, prefix="it_scale"):
+            pass
+
+
+def test_shared_role_deployment_gets_a_note(runner: ScenarioRunner) -> None:
+    """If the application itself runs as the diagnostic role, the agent is told to widen."""
+    from pg_diag_mcp.config import ServerConfig
+    from pg_diag_mcp.db import DatabaseManager
+    from pg_diag_mcp.tools.slow_queries import run_find_slow_queries
+
+    scenario = _scenario("dev_001_orders_by_user_missing_index")
+    with runner.prepared_clone(scenario, prefix="it_shared") as clone:
+        runner.reset_statement_stats(clone)
+        with psycopg.connect(clone.readonly_dsn, autocommit=True) as conn:
+            for uid in (5531, 1042, 23, 777, 88001):  # "application" traffic as mcp_readonly
+                conn.execute(
+                    "SELECT id FROM orders WHERE user_id = %s ORDER BY created_at DESC, id DESC LIMIT 20",
+                    (uid,),
+                ).fetchall()
+        db = DatabaseManager(ServerConfig(dsn=clone.readonly_dsn))
+        try:
+            out = run_find_slow_queries(db)
+            widened = run_find_slow_queries(db, include_system=True)
+        finally:
+            db.close()
+    assert out["queries"] == []
+    assert out["hidden_own_role_statements"] >= 1
+    assert "include_system=True" in out["hidden_own_role_note"]
+    assert any("FROM orders WHERE user_id" in q["sql"] for q in widened["queries"])

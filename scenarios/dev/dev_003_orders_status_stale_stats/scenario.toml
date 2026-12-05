@@ -48,7 +48,6 @@ repeat = 150
 [grading]
 target_params = ["on_hold"]
 min_buffer_reduction_pct = 80
-post_analyze_stats = "post_analyze_stats.json"
 
 [grading.reference_fix]
 fix_type = "maintenance"

@@ -8,9 +8,11 @@ Each grading run uses a fresh clone in the scenario's fault state (no workload r
    - `index`: 1-3 validated `CREATE [UNIQUE] INDEX` statements; afterwards the scenario's
      statistics are re-imported (CREATE INDEX overwrote `reltuples`, and a real ANALYZE
      would silently repair stale statistics). Records `added_index_bytes`.
-   - `maintenance`: `VACUUM [FULL]` runs for real (deterministic). `ANALYZE` -- alone or as a
-     VACUUM option -- is never executed; the scenario's precomputed post-ANALYZE statistics
-     are imported for the named tables (all tables when none are named).
+   - `maintenance`: `VACUUM [FULL]`, `REINDEX {INDEX|TABLE}` and `CLUSTER` run for real
+     (deterministic physical work). `ANALYZE` -- alone or as a VACUUM option -- is never
+     executed; the scenario's precomputed post-ANALYZE statistics are imported for the named
+     tables / columns (all tables when none are named). A missing post-ANALYZE file makes the
+     result `ungradable`, never a crash.
    - `rewrite`: exactly one SELECT, judged by `compare_queries` (multiset equivalence +
      buffers) inside a REPEATABLE READ READ ONLY transaction as the read-only role.
    - `config`: not gradable yet (reported as `ungradable`).
@@ -31,6 +33,7 @@ from pg_diag_mcp.bench.db_manager import ClonedDatabase
 from pg_diag_mcp.bench.scenarios import (
     ReferenceFix,
     Scenario,
+    ScenarioError,
     ScenarioRunner,
     to_psycopg_sql,
 )
@@ -48,19 +51,33 @@ from pg_diag_mcp.tools.query_comparator import run_compare_queries
 
 _IDENT = r'(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)'
 _QUALIFIED = rf"{_IDENT}(?:\s*\.\s*{_IDENT})?"
-_TABLE_LIST_RE = re.compile(rf"^\s*{_QUALIFIED}(?:\s*,\s*{_QUALIFIED})*\s*$")
-_VACUUM_RE = re.compile(
-    r"^\s*VACUUM\b(?P<paren>\s*\((?P<opts>[^)]*)\))?(?P<kw>(?:\s+(?:FULL|FREEZE|VERBOSE|ANALYZE|ANALYSE)\b)*)(?P<rest>.*)$",
-    re.IGNORECASE | re.DOTALL,
+_COLS = rf"\(\s*{_IDENT}(?:\s*,\s*{_IDENT})*\s*\)"
+_TARGET_ITEM = rf"(?P<table>{_QUALIFIED})(?:\s*(?P<cols>{_COLS}))?"
+_TARGET_ITEM_RE = re.compile(_TARGET_ITEM)
+_TARGET_LIST_RE = re.compile(
+    rf"^\s*{_QUALIFIED}(?:\s*{_COLS})?(?:\s*,\s*{_QUALIFIED}(?:\s*{_COLS})?)*\s*$"
 )
-_ANALYZE_RE = re.compile(
-    r"^\s*ANALY[SZ]E\b(?:\s+VERBOSE\b)?(?P<rest>.*)$", re.IGNORECASE | re.DOTALL
-)
-_ALLOWED_VACUUM_OPTS = {"FULL", "FREEZE", "VERBOSE", "ANALYZE", "ANALYSE"}
+_OPTS_RE = re.compile(r"^\s*\((?P<opts>[^)]*)\)(?P<rest>.*)$", re.DOTALL)
+_HEAD_RE = re.compile(r"^\s*(?P<kw>VACUUM|ANALY[SZ]E|REINDEX|CLUSTER)\b(?P<rest>.*)$", re.I | re.DOTALL)
+_SYSTEM_SCHEMAS = {"pg_catalog", "information_schema", "pg_toast"}
+
+# Options that are executed as written (value kept). ANALYZE / VERBOSE are handled separately.
+_VACUUM_EXEC_OPTS = {
+    "FULL", "FREEZE", "DISABLE_PAGE_SKIPPING", "SKIP_LOCKED", "INDEX_CLEANUP",
+    "PROCESS_MAIN", "PROCESS_TOAST", "TRUNCATE", "SKIP_DATABASE_STATS",
+}
+_ANALYZE_OPTS = {"VERBOSE", "SKIP_LOCKED", "BUFFER_USAGE_LIMIT"}
+_BOOL_VALUE_RE = re.compile(r"^(?:true|false|on|off|0|1|auto)$", re.I)
+_SIZE_VALUE_RE = re.compile(r"^'?\d+\s*(?:kB|MB|GB)?'?$", re.I)
+_REINDEX_OPTS = {"VERBOSE", "CONCURRENTLY"}
 
 
 class GradingError(ValueError):
     """A submitted statement is not acceptable for its declared fix_type."""
+
+
+class UngradableError(RuntimeError):
+    """The scenario lacks an artifact needed to grade this (valid) submission."""
 
 
 @dataclass
@@ -88,64 +105,199 @@ def _strip_semicolon(stmt: str) -> str:
     return stmt.strip().rstrip(";").strip()
 
 
-def _parse_table_list(rest: str, stmt: str) -> list[str]:
-    rest = rest.strip()
-    if not rest:
-        return []
-    if not _TABLE_LIST_RE.match(rest):
-        raise GradingError(f"Unsupported table list in maintenance statement: {stmt!r}")
-    return [t.strip() for t in rest.split(",")]
+def _unquote(ident: str) -> str:
+    ident = ident.strip()
+    return ident[1:-1] if ident.startswith('"') else ident.lower()
 
 
 def _bare_table_name(qualified: str) -> str:
-    name = qualified.split(".")[-1].strip()
-    return name[1:-1] if name.startswith('"') else name.lower()
+    return _unquote(re.split(r"\s*\.\s*", qualified.strip())[-1])
+
+
+def _check_not_system(qualified: str, stmt: str) -> None:
+    parts = re.split(r"\s*\.\s*", qualified.strip())
+    if len(parts) == 2 and _unquote(parts[0]) in _SYSTEM_SCHEMAS:
+        raise GradingError(f"System catalogs cannot be targeted: {stmt!r}")
+
+
+@dataclass(frozen=True)
+class AnalyzeTarget:
+    table: str  # as written (possibly schema-qualified)
+    columns: tuple[str, ...] | None  # None = all columns
+
+
+def _parse_targets(rest: str, stmt: str) -> list[AnalyzeTarget]:
+    rest = rest.strip()
+    if not rest:
+        return []
+    if not _TARGET_LIST_RE.match(rest):
+        raise GradingError(f"Unsupported table list in maintenance statement: {stmt!r}")
+    out: list[AnalyzeTarget] = []
+    for m in _TARGET_ITEM_RE.finditer(rest):
+        table = " ".join(m.group("table").split())
+        _check_not_system(table, stmt)
+        cols = m.group("cols")
+        out.append(
+            AnalyzeTarget(
+                table=table,
+                columns=tuple(_unquote(c) for c in cols.strip("() \t\n").split(",")) if cols else None,
+            )
+        )
+    return out
+
+
+def _parse_option_list(raw: str, allowed: set[str], stmt: str) -> list[tuple[str, str | None]]:
+    out: list[tuple[str, str | None]] = []
+    for item in raw.split(","):
+        words = item.split()
+        if not words:
+            continue
+        name = words[0].upper()
+        if name == "ANALYSE":
+            name = "ANALYZE"
+        if name not in allowed or len(words) > 2:
+            raise GradingError(f"Unsupported option {item.strip()!r} in {stmt!r}")
+        value = words[1] if len(words) == 2 else None
+        if value is not None:
+            value_re = _SIZE_VALUE_RE if name == "BUFFER_USAGE_LIMIT" else _BOOL_VALUE_RE
+            if not value_re.match(value):
+                raise GradingError(f"Unsupported value {value!r} for option {name} in {stmt!r}")
+        out.append((name, value))
+    return out
+
+
+def _opt_enabled(value: str | None) -> bool:
+    return value is None or value.lower() in {"true", "on", "1", "yes"}
 
 
 @dataclass(frozen=True)
 class MaintenanceAction:
-    kind: str  # "vacuum" | "analyze"
-    sql: str | None  # VACUUM statement to execute (ANALYZE option stripped); None for analyze
-    analyze_tables: list[str] | None  # tables for post-ANALYZE stats; [] = all tables
+    kind: str  # "vacuum" | "analyze" | "reindex" | "cluster"
+    sql: str | None  # statement actually executed (ANALYZE parts stripped); None = nothing
+    analyze_targets: list[AnalyzeTarget] | None  # post-ANALYZE stats to import; [] = all tables
+    # Relations named by the statement; resolved in the clone before anything is executed.
+    relations: tuple[str, ...] = ()
+
+    @property
+    def analyze_tables(self) -> list[str] | None:
+        return None if self.analyze_targets is None else [t.table for t in self.analyze_targets]
+
+
+def _parse_analyze(rest: str, stmt: str) -> MaintenanceAction:
+    m = _OPTS_RE.match(rest)
+    if m:
+        _parse_option_list(m.group("opts"), _ANALYZE_OPTS, stmt)
+        rest = m.group("rest")
+    rest = re.sub(r"^\s*VERBOSE\b", "", rest, flags=re.I)
+    targets = _parse_targets(rest, stmt)
+    return MaintenanceAction(
+        kind="analyze",
+        sql=None,
+        analyze_targets=targets,
+        relations=tuple(t.table for t in targets),
+    )
+
+
+def _parse_vacuum(rest: str, stmt: str) -> MaintenanceAction:
+    opts: list[tuple[str, str | None]] = []
+    m = _OPTS_RE.match(rest)
+    if m:
+        opts = _parse_option_list(
+            m.group("opts"), _VACUUM_EXEC_OPTS | {"ANALYZE", "VERBOSE"}, stmt
+        )
+        rest = m.group("rest")
+    else:
+        kw = re.match(r"^((?:\s+(?:FULL|FREEZE|VERBOSE|ANALYZE|ANALYSE)\b)*)(.*)$", rest, re.I | re.DOTALL)
+        assert kw is not None
+        opts = [("ANALYZE" if w.upper() == "ANALYSE" else w.upper(), None) for w in kw.group(1).split()]
+        rest = kw.group(2)
+    targets = _parse_targets(rest, stmt)
+    wants_analyze = any(n == "ANALYZE" and _opt_enabled(v) for n, v in opts)
+    if any(t.columns for t in targets) and not wants_analyze:
+        raise GradingError(f"A column list requires the ANALYZE option: {stmt!r}")
+
+    if not targets and any(n == "FULL" and _opt_enabled(v) for n, v in opts):
+        # A database-wide VACUUM FULL rewrites every system catalog (incl. shared ones).
+        raise GradingError(f"VACUUM FULL must name the table(s) to rewrite: {stmt!r}")
+
+    exec_opts = [(n, v) for n, v in opts if n not in {"ANALYZE", "VERBOSE"}]
+    sql_text = "VACUUM"
+    if exec_opts:
+        sql_text += " (" + ", ".join(n if v is None else f"{n} {v}" for n, v in exec_opts) + ")"
+    if targets:
+        sql_text += " " + ", ".join(t.table for t in targets)
+    return MaintenanceAction(
+        kind="vacuum",
+        sql=sql_text,
+        analyze_targets=(targets if wants_analyze else None),
+        relations=tuple(t.table for t in targets),
+    )
+
+
+def _parse_reindex(rest: str, stmt: str) -> MaintenanceAction:
+    m = _OPTS_RE.match(rest)
+    if m:
+        _parse_option_list(m.group("opts"), _REINDEX_OPTS, stmt)
+        rest = m.group("rest")
+    m2 = re.match(
+        rf"^\s*(?P<kind>INDEX|TABLE)\s+(?:CONCURRENTLY\s+)?(?P<name>{_QUALIFIED})\s*$",
+        rest,
+        re.I | re.DOTALL,
+    )
+    if not m2:
+        raise GradingError(f"Only REINDEX INDEX <name> / REINDEX TABLE <name> are accepted: {stmt!r}")
+    name = " ".join(m2.group("name").split())
+    _check_not_system(name, stmt)
+    # CONCURRENTLY builds the same index; the plain form is simpler and deterministic.
+    return MaintenanceAction(
+        kind="reindex",
+        sql=f"REINDEX {m2.group('kind').upper()} {name}",
+        analyze_targets=None,
+        relations=(name,),
+    )
+
+
+def _parse_cluster(rest: str, stmt: str) -> MaintenanceAction:
+    m = _OPTS_RE.match(rest)
+    if m:
+        _parse_option_list(m.group("opts"), {"VERBOSE"}, stmt)
+        rest = m.group("rest")
+    rest = re.sub(r"^\s*VERBOSE\b", "", rest, flags=re.I)
+    m2 = re.match(
+        rf"^\s*(?P<table>{_QUALIFIED})(?:\s+USING\s+(?P<index>{_IDENT}))?\s*$", rest, re.I | re.DOTALL
+    )
+    if not m2:
+        raise GradingError(f"Only CLUSTER <table> [USING <index>] is accepted: {stmt!r}")
+    table = " ".join(m2.group("table").split())
+    _check_not_system(table, stmt)
+    sql_text = f"CLUSTER {table}" + (f" USING {m2.group('index')}" if m2.group("index") else "")
+    names = (table,) + ((m2.group("index"),) if m2.group("index") else ())
+    return MaintenanceAction(kind="cluster", sql=sql_text, analyze_targets=None, relations=names)
 
 
 def parse_maintenance_statement(stmt: str) -> MaintenanceAction:
-    """Accept `VACUUM [FULL|FREEZE|VERBOSE|ANALYZE ...] [tables]` and `ANALYZE [tables]` only."""
+    """Accept VACUUM / ANALYZE / REINDEX {INDEX|TABLE} / CLUSTER on user tables only.
+
+    `ANALYZE` (standalone or as a VACUUM option) is never executed; it becomes an import of
+    the scenario's precomputed post-ANALYZE statistics. Everything else runs for real.
+    """
     cleaned = _strip_semicolon(stmt)
-    m = _ANALYZE_RE.match(cleaned)
-    if m and not cleaned.upper().startswith("VACUUM"):
-        tables = _parse_table_list(m.group("rest"), stmt)
-        return MaintenanceAction(kind="analyze", sql=None, analyze_tables=tables)
-
-    m = _VACUUM_RE.match(cleaned)
+    if ";" in cleaned:
+        raise GradingError(f"One statement per list entry, got {stmt!r}")
+    m = _HEAD_RE.match(cleaned)
     if not m:
-        raise GradingError(f"Maintenance fixes accept only VACUUM / ANALYZE, got {stmt!r}")
-    opts: list[str] = []
-    if m.group("paren"):
-        for raw in m.group("opts").split(","):
-            word = raw.strip().split()[0].upper() if raw.strip() else ""
-            if not word:
-                continue
-            value = raw.strip().split()[1].lower() if len(raw.strip().split()) > 1 else "true"
-            if word not in _ALLOWED_VACUUM_OPTS:
-                raise GradingError(f"Unsupported VACUUM option {word!r} in {stmt!r}")
-            if value in {"true", "on", "1"}:
-                opts.append(word)
-    opts += [w.upper() for w in (m.group("kw") or "").split()]
-    tables = _parse_table_list(m.group("rest"), stmt)
-
-    wants_analyze = any(o in {"ANALYZE", "ANALYSE"} for o in opts)
-    exec_opts = sorted({o for o in opts if o not in {"ANALYZE", "ANALYSE", "VERBOSE"}})
-    vacuum_sql = "VACUUM"
-    if exec_opts:
-        vacuum_sql += f" ({', '.join(exec_opts)})"
-    if tables:
-        vacuum_sql += " " + ", ".join(tables)
-    return MaintenanceAction(
-        kind="vacuum",
-        sql=vacuum_sql,
-        analyze_tables=(tables if wants_analyze else None),
-    )
+        raise GradingError(
+            f"Maintenance fixes accept only VACUUM / ANALYZE / REINDEX / CLUSTER, got {stmt!r}"
+        )
+    kw = m.group("kw").upper()
+    rest = m.group("rest")
+    if kw.startswith("ANALY"):
+        return _parse_analyze(rest, stmt)
+    if kw == "VACUUM":
+        return _parse_vacuum(rest, stmt)
+    if kw == "REINDEX":
+        return _parse_reindex(rest, stmt)
+    return _parse_cluster(rest, stmt)
 
 
 def measure_target_buffers(clone: ClonedDatabase, scenario: Scenario) -> dict[str, Any]:
@@ -199,31 +351,89 @@ def _apply_index_fix(clone: ClonedDatabase, scenario: Scenario, statements: list
     return {"executed": ddls, "added_index_bytes": added, "new_index_count": len(new_oids)}
 
 
-def _restore_post_analyze(clone: ClonedDatabase, scenario: Scenario, tables: list[str]) -> list[str]:
+def _restore_post_analyze(
+    clone: ClonedDatabase, scenario: Scenario, targets: list[AnalyzeTarget]
+) -> list[str]:
     path = scenario.grading.post_analyze_stats
     if path is None or not path.is_file():
-        raise FileNotFoundError(
-            f"{scenario.id}: ANALYZE submitted but no post_analyze_stats file is configured "
-            "(generate it with scripts/scenario_ctl.py gen-post-analyze)"
+        raise UngradableError(
+            f"{scenario.id}: ANALYZE submitted but post_analyze_stats is missing ({path}); "
+            "generate it with `scripts/scenario_ctl.py gen-post-analyze`"
         )
     snap = load_stats_snapshot(path)
-    if tables:
-        wanted = {_bare_table_name(t) for t in tables}
-        snap = {
-            **snap,
-            "relations": [r for r in snap.get("relations", []) if r["relname"] in wanted],
-            "attributes": [a for a in snap.get("attributes", []) if a["relname"] in wanted],
-        }
+    if targets:
+        wanted_cols: dict[str, set[str] | None] = {}
+        for t in targets:
+            name = _bare_table_name(t.table)
+            if t.columns is None or wanted_cols.get(name, set()) is None:
+                wanted_cols[name] = None
+            else:
+                wanted_cols[name] = (wanted_cols.get(name) or set()) | set(t.columns)
+        relations = [r for r in snap.get("relations", []) if r["relname"] in wanted_cols]
+        attributes = [
+            a
+            for a in snap.get("attributes", [])
+            if a["relname"] in wanted_cols
+            and (wanted_cols[a["relname"]] is None or a["attname"] in wanted_cols[a["relname"]])
+        ]
+        # A column-list ANALYZE only refreshes those columns: clear nothing else.
+        partial = any(v is not None for v in wanted_cols.values())
+    else:
+        relations = list(snap.get("relations", []))
+        attributes = list(snap.get("attributes", []))
+        partial = False
     # Index relation stats are not taken from the file: indexes present now keep what
-    # CREATE INDEX / the scenario computed (restore preserves unlisted index stats).
-    snap["relations"] = [r for r in snap.get("relations", []) if r.get("relkind") != "i"]
-    restored_tables = sorted({r["relname"] for r in snap["relations"]})
-    restore_stats_snapshot(clone.admin_dsn, snap, clear_existing=True, skip_missing_relations=True)
-    return restored_tables
+    # CREATE INDEX / REINDEX / the scenario computed (restore preserves unlisted index stats).
+    relations = [r for r in relations if r.get("relkind") != "i"]
+    if partial:
+        with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
+            for a in attributes:
+                cur.execute(
+                    "SELECT pg_catalog.pg_clear_attribute_stats("
+                    "schemaname => %s, relname => %s, attname => %s, inherited => %s)",
+                    (a["schemaname"], a["relname"], a["attname"], bool(a.get("inherited", False))),
+                )
+    restore_stats_snapshot(
+        clone.admin_dsn,
+        {**snap, "relations": relations, "attributes": attributes},
+        clear_existing=not partial,
+        skip_missing_relations=True,
+    )
+    return sorted({r["relname"] for r in relations})
+
+
+def _assert_user_relations(clone: ClonedDatabase, names: list[str]) -> None:
+    """Resolve names in the clone; refuse catalogs and shared relations (bare names too).
+
+    The grader runs as a superuser, so `VACUUM FULL pg_database` / `REINDEX TABLE pg_authid`
+    would otherwise rewrite instance-wide catalogs and block concurrent trials' CREATE DATABASE.
+    """
+    if not names:
+        return
+    with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
+        for name in names:
+            cur.execute(
+                """
+                SELECT n.nspname, c.relisshared, c.relkind::text
+                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.oid = to_regclass(%s)
+                """,
+                (name,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise GradingError(f"Relation {name!r} does not exist")
+            nspname, shared, relkind = str(row[0]), bool(row[1]), str(row[2])
+            if shared or nspname in _SYSTEM_SCHEMAS or nspname.startswith("pg_toast"):
+                raise GradingError(f"System / shared relation {name!r} ({nspname}) cannot be targeted")
+            if relkind not in {"r", "p", "m", "i", "I"}:
+                raise GradingError(f"{name!r} is not a table, materialized view or index")
 
 
 def _apply_maintenance_fix(clone: ClonedDatabase, scenario: Scenario, statements: list[str]) -> dict[str, Any]:
     actions = [parse_maintenance_statement(s) for s in statements]
+    # Validate every statement's targets before executing any of them.
+    _assert_user_relations(clone, [n for a in actions for n in a.relations])
     executed: list[str] = []
     analyzed: list[str] = []
     for action in actions:
@@ -231,8 +441,8 @@ def _apply_maintenance_fix(clone: ClonedDatabase, scenario: Scenario, statements
             with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
                 cur.execute(action.sql)
             executed.append(action.sql)
-        if action.analyze_tables is not None:
-            analyzed += _restore_post_analyze(clone, scenario, action.analyze_tables)
+        if action.analyze_targets is not None:
+            analyzed += _restore_post_analyze(clone, scenario, action.analyze_targets)
     return {"executed": executed, "post_analyze_stats_tables": analyzed}
 
 
@@ -326,6 +536,10 @@ def grade_submission(
             result.status = "invalid_submission"
             result.reason = str(exc)
             return result
+        except UngradableError as exc:
+            result.status = "ungradable"
+            result.reason = str(exc)
+            return result
         except psycopg.Error as exc:
             result.status = "invalid_submission"
             result.reason = f"fix statement failed: {exc}"
@@ -353,7 +567,17 @@ def _fix_to_submission(scenario: Scenario, fix: ReferenceFix) -> DiagnosisSubmis
 
 
 def validate_scenario(runner: ScenarioRunner, scenario: Scenario) -> dict[str, Any]:
-    """Self-check: workload ranks the target #1, reference fix passes, negative fixes fail."""
+    """Self-check: workload ranks the target #1, reference fix passes, negative fixes fail.
+
+    Every scenario must ship `post_analyze_stats.json`: models frequently append ANALYZE to
+    any fix (e.g. `VACUUM FULL ANALYZE t`, CREATE INDEX + ANALYZE), on every root cause.
+    """
+    path = scenario.grading.post_analyze_stats
+    if path is None or not path.is_file():
+        raise ScenarioError(
+            f"{scenario.id}: post_analyze_stats file missing ({path}); "
+            f"run `scripts/scenario_ctl.py gen-post-analyze {scenario.id}`"
+        )
     with runner.trial(scenario, prefix="validate") as env:
         ranking_top = env.ranking[:3]
         target_qid = env.target_query_id
