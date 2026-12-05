@@ -14,7 +14,7 @@ Full architecture, M0–M3 experimental design, safety invariants, and statistic
 - **Deterministic What-If Verification**:
   - `simulate_indexes`: Same-connection zero-disk virtual index verification via `hypopg` (capped at max 3 candidate indexes, tracking added index byte size).
   - `compare_queries`: Read-only `REPEATABLE READ` execution comparing `BUFFERS` (`shared_hit + shared_read`) and order-independent multiset equivalence (with floating-point tolerance).
-- **100% Reproducible Benchmark Infrastructure**: Locked PostgreSQL `17.2-bookworm`, `autovacuum=off`, `max_parallel_workers_per_gather=0`, `VACUUM (FREEZE, ANALYZE)` frozen template database, per-trial isolated database clone (`STRATEGY FILE_COPY`) + fresh MCP server process, and workload replay before every trial.
+- **Reproducible Benchmark Infrastructure**: PostgreSQL `18.7` pinned by digest + source-built `hypopg 1.4.3`, `autovacuum=off`, `max_parallel_workers_per_gather=0`; template seeded with `VACUUM (FREEZE)` only and planner statistics imported via PG18 `pg_restore_*_stats` (never a sampling `ANALYZE`); per-trial clone (`STRATEGY FILE_COPY`, ~0.7 s for the 2.26M-row template) → scenario setup → workload replay as `bench_app` → fresh MCP server process.
 
 ## Benchmark Submission Contract & Public `root_cause` Taxonomy
 
@@ -38,8 +38,8 @@ Primary grading executes `statements` on an isolated cloned database to measure 
 - **`A` (Full)**: All 7 coarse-grained tools + structured `{error_code, message, hint, next_action}` + character budgets & pagination.
 - **`B` (-Hints)**: Identical to `A`, except `hint` and `next_action` are stripped from errors.
 - **`C` (-Budget)**: Identical to `A`, except output truncation and pagination caps are disabled.
-- **`D` (-Coarse)**: Identical error guidance and budgets to `A`, but split into 10 fine-grained single-view tools.
-- **`E` (Community Single-Tool Baseline)**: Modeled after standard community PostgreSQL MCP servers exposing a single read-only `execute_sql` tool, equipped with a **50,000-character fallback output truncation** to prevent catastrophic context-window overflow.
+- **`D` (-Coarse)**: Identical error guidance, budgets and description guidance to `A`, but split into 13 fine-grained single-view tools.
+- **`E` (Community Single-Tool Baseline)**: Modeled after standard community PostgreSQL MCP servers exposing a single read-only `execute_sql` tool, equipped with a **50,000-character fallback output truncation** to prevent catastrophic context-window overflow. Unlike `find_slow_queries` (which hides the caller's own statements by default), raw `pg_stat_statements` reads in `E` also show the agent's own executions — as in real community servers.
 
 ## Quick Start (MCP Server)
 
@@ -47,10 +47,24 @@ Primary grading executes `statements` on an isolated cloned database to measure 
 uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/ecommerce"
 ```
 
+## Benchmark Scenarios (M2)
+
+```bash
+# 1. Seed the template (default scale `medium`, 2.26M rows; uses the committed reference stats)
+.venv/bin/python scripts/seed_ecommerce.py
+# 2. List / self-validate scenarios (reference fix must pass, negative fixes must fail)
+.venv/bin/python scripts/scenario_ctl.py list
+.venv/bin/python scripts/scenario_ctl.py validate
+# 3. Build one ready trial (clone + setup + bench_app replay) and print the MCP command
+.venv/bin/python scripts/scenario_ctl.py trial dev_001_orders_by_user_missing_index --hold
+```
+
+Scenarios live in `scenarios/<dev|blind>/<id>/scenario.toml`; the format, setup order (indexes → stats import → data changes) and grader rules are specified in `docs/DESIGN.md` §2.3 and §4. Known limitations: `CREATE STATISTICS` scenarios are excluded (extended stats cannot be imported on PG18), and `config` fixes are reported as `ungradable` for now.
+
 ## Milestone Status
 
-- [x] **M0**: `docs/DESIGN.md`, repository skeleton, locked PG 17.2 + `hypopg` + `pg_stat_statements` Docker setup, configurable 10M-row deterministic e-commerce generator, snapshot & `TEMPLATE` clone manager.
+- [x] **M0**: `docs/DESIGN.md`, repository skeleton, pinned PG 18.7 + source-built `hypopg` + `pg_stat_statements` + `pgstattuple` Docker setup, deterministic e-commerce generator (`tiny` … `10m`, default `medium`), PG18 statistics export/import, `TEMPLATE` clone manager.
 - [x] **M1**: 7 diagnostic MCP tools (`auto_sample`, same-connection `hypopg`, float-tolerant `compare_queries`, 3-tier degradation), 2-layer safety sandbox, ablation profiles `A`–`E`, unit tests.
-- [ ] **M2**: Dev & Blind-Test scenario suites + workload replay + automated `BUFFERS`/equivalence/bloat grader.
+- [ ] **M2**: Scenario runner (clone → setup → `bench_app` replay → validity gate), deterministic grader and 3 self-validating dev scenarios are done; remaining: ~12 more dev scenarios, then the third-party blind set (8–10) after the `m1-freeze` tag.
 - [ ] **M3**: Pre-registration + multi-model LiteLLM runner + bootstrap CIs + token & USD cost reports.
 - [ ] **M4**: Final benchmark charts, demo GIF, MCP directory publishing.

@@ -65,6 +65,31 @@ class TemplateCloneManager:
         dsn = replace_dsn_dbname(self.admin_dsn, dbname) if dbname else self.admin_dsn
         return psycopg.connect(dsn, autocommit=True)
 
+    def ensure_bench_roles(
+        self,
+        app_role: str = "bench_app",
+        app_password: str = "bench_app_pass",
+    ) -> None:
+        """Idempotently create the workload-replay role (mirrors docker initdb `1b`)."""
+        validate_identifier(app_role)
+        with self._connect_admin() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (app_role,))
+            if cur.fetchone() is None:
+                cur.execute(
+                    sql.SQL(
+                        "CREATE ROLE {} WITH LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB "
+                        "NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+                    ).format(sql.Identifier(app_role), sql.Literal(app_password))
+                )
+            cur.execute(
+                sql.SQL("GRANT pg_read_all_data TO {}").format(sql.Identifier(app_role))
+            )
+            cur.execute(
+                sql.SQL("ALTER ROLE {} SET statement_timeout = '60s'").format(
+                    sql.Identifier(app_role)
+                )
+            )
+
     def database_exists(self, db_name: str) -> bool:
         validate_identifier(db_name)
         with self._connect_admin() as conn, conn.cursor() as cur:

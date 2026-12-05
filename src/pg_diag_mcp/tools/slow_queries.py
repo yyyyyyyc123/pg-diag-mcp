@@ -77,10 +77,14 @@ def run_find_slow_queries(
                 ),
             )
 
+        # include_system=False also hides statements issued by the diagnostic role itself
+        # (EXPLAIN ANALYZE / compare_queries executions by mcp_readonly), so the agent's own
+        # probing never pollutes the workload ranking it is trying to diagnose.
         system_filter = (
             ""
             if include_system
             else """
+              AND userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user)
               AND query NOT ILIKE '%%pg_stat_statements%%'
               AND query NOT ILIKE '%%pg_catalog%%'
               AND query NOT ILIKE '%%hypopg%%'

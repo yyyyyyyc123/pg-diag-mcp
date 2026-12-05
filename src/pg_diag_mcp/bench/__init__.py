@@ -6,6 +6,14 @@ from pg_diag_mcp.bench.db_manager import (
     replace_dsn_dbname,
     validate_identifier,
 )
+from pg_diag_mcp.bench.scenarios import (
+    Scenario,
+    ScenarioError,
+    ScenarioRunner,
+    TrialEnv,
+    discover_scenarios,
+    load_scenario,
+)
 from pg_diag_mcp.bench.stats_io import (
     clear_tables_stats,
     export_stats_snapshot,
@@ -17,6 +25,12 @@ from pg_diag_mcp.bench.stats_io import (
 
 __all__ = [
     "ClonedDatabase",
+    "Scenario",
+    "ScenarioError",
+    "ScenarioRunner",
+    "TrialEnv",
+    "discover_scenarios",
+    "load_scenario",
     "TemplateCloneManager",
     "clear_tables_stats",
     "export_stats_snapshot",

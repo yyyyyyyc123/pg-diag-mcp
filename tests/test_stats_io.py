@@ -61,17 +61,27 @@ def test_stats_snapshot_roundtrip_and_pg18_restore_sql(tmp_path: Path) -> None:
 
     cur.execute.side_effect = side_effect
     cur.fetchall.side_effect = [
+        # indexes of the table (captured before clearing); scenario_idx is not in the snapshot
+        [("public", "scenario_idx", 7, 1234.0, 0, 0)],
         [("id",), ("status",)],  # pg_attribute columns for clear
-        [("orders_pkey",)],  # pg_index indexes for clear
+        [("orders_pkey",), ("scenario_idx",)],  # pg_index indexes for clear
     ]
     cur.fetchone.side_effect = [
         (180007,),  # SHOW server_version_num
-        (True,),  # pg_restore_relation_stats
+        (True,),  # pg_restore_relation_stats (orders)
+        (True,),  # pg_restore_relation_stats (preserved scenario_idx)
         (True,),  # pg_restore_attribute_stats
     ]
 
     counts = _restore_on_cursor(cur, loaded, clear_existing=True)
-    assert counts == {"restored_relations": 1, "restored_attributes": 1}
+    assert counts == {
+        "restored_relations": 2,
+        "restored_attributes": 1,
+        "skipped_missing_relations": 0,
+    }
+    # The index created after the snapshot keeps the stats CREATE INDEX computed for it.
+    preserved = [p for q, p in executed if "pg_restore_relation_stats" in q and p[1] == "scenario_idx"]
+    assert preserved and preserved[0][3:5] == (7, 1234.0)
 
     sql_log = "\n".join(q for q, _ in executed)
     assert "pg_clear_attribute_stats" in sql_log

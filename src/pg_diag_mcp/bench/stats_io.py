@@ -262,11 +262,50 @@ def clear_tables_stats(
         )
 
 
+def _capture_unlisted_index_stats(
+    cur: psycopg.Cursor[Any],
+    base_tables: Sequence[tuple[str, str]],
+    relations: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    listed = {(str(r["schemaname"]), str(r["relname"])) for r in relations}
+    out: list[dict[str, Any]] = []
+    for schema_name, table_name in base_tables:
+        cur.execute(
+            """
+            SELECT n.nspname, ic.relname, ic.relpages::int4, ic.reltuples::float4,
+                   ic.relallvisible::int4, ic.relallfrozen::int4
+            FROM pg_index ix
+            JOIN pg_class tc ON tc.oid = ix.indrelid
+            JOIN pg_namespace n ON n.oid = tc.relnamespace
+            JOIN pg_class ic ON ic.oid = ix.indexrelid
+            WHERE n.nspname = %s AND tc.relname = %s
+            """,
+            (schema_name, table_name),
+        )
+        for r in cur.fetchall():
+            vals = list(r.values()) if isinstance(r, dict) else list(r)
+            if (str(vals[0]), str(vals[1])) in listed:
+                continue
+            out.append(
+                {
+                    "schemaname": str(vals[0]),
+                    "relname": str(vals[1]),
+                    "relkind": "i",
+                    "relpages": int(vals[2]),
+                    "reltuples": float(vals[3]),
+                    "relallvisible": int(vals[4]),
+                    "relallfrozen": int(vals[5]),
+                }
+            )
+    return out
+
+
 def _restore_on_cursor(
     cur: psycopg.Cursor[Any],
     snapshot: dict[str, Any],
     *,
     clear_existing: bool = True,
+    skip_missing_relations: bool = False,
 ) -> dict[str, int]:
     cur.execute("SHOW server_version_num")
     ver_row = cur.fetchone()
@@ -279,6 +318,28 @@ def _restore_on_cursor(
     source_version = int(snapshot.get("source_pg_version_num") or ver_val)
     relations: list[dict[str, Any]] = list(snapshot.get("relations") or [])
     attributes: list[dict[str, Any]] = list(snapshot.get("attributes") or [])
+    skipped_relations = 0
+
+    if skip_missing_relations:
+        # Scenario setups may DROP baseline indexes; their snapshot entries no longer apply.
+        cur.execute(
+            """
+            SELECT n.nspname, c.relname
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p', 'm', 'i')
+            """
+        )
+        existing = {
+            (str(r["nspname"]), str(r["relname"])) if isinstance(r, dict) else (str(r[0]), str(r[1]))
+            for r in cur.fetchall()
+        }
+        kept = [r for r in relations if (str(r["schemaname"]), str(r["relname"])) in existing]
+        skipped_relations = len(relations) - len(kept)
+        relations = kept
+        attributes = [
+            a for a in attributes if (str(a["schemaname"]), str(a["relname"])) in existing
+        ]
 
     if clear_existing:
         base_tables = sorted(
@@ -290,7 +351,11 @@ def _restore_on_cursor(
             | {(str(a["schemaname"]), str(a["relname"])) for a in attributes}
         )
         if base_tables:
+            preserved = _capture_unlisted_index_stats(cur, base_tables, relations)
             clear_tables_stats(cur, base_tables)
+            # Indexes created after the snapshot was taken (scenario setup or a graded
+            # CREATE INDEX) keep the deterministic values CREATE INDEX computed for them.
+            relations = relations + preserved
 
     restored_relations = 0
     for rel in relations:
@@ -379,6 +444,7 @@ def _restore_on_cursor(
     return {
         "restored_relations": restored_relations,
         "restored_attributes": restored_attributes,
+        "skipped_missing_relations": skipped_relations,
     }
 
 
@@ -387,10 +453,16 @@ def restore_stats_snapshot(
     snapshot: dict[str, Any],
     *,
     clear_existing: bool = True,
+    skip_missing_relations: bool = False,
 ) -> dict[str, int]:
     """Restore relation and attribute statistics into `dsn` without running ANALYZE."""
     with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
-        return _restore_on_cursor(cur, snapshot, clear_existing=clear_existing)
+        return _restore_on_cursor(
+            cur,
+            snapshot,
+            clear_existing=clear_existing,
+            skip_missing_relations=skip_missing_relations,
+        )
 
 
 def restore_stats_file(
@@ -398,7 +470,13 @@ def restore_stats_file(
     path: str | Path,
     *,
     clear_existing: bool = True,
+    skip_missing_relations: bool = False,
 ) -> dict[str, int]:
     """Load a JSON statistics file and apply it via `pg_restore_*_stats`."""
     snapshot = load_stats_snapshot(path)
-    return restore_stats_snapshot(dsn, snapshot, clear_existing=clear_existing)
+    return restore_stats_snapshot(
+        dsn,
+        snapshot,
+        clear_existing=clear_existing,
+        skip_missing_relations=skip_missing_relations,
+    )

@@ -1,0 +1,63 @@
+id = "dev_003_orders_status_stale_stats"
+split = "dev"
+title = "New order status not in statistics drives a nested-loop plan"
+root_cause = "stale_or_missing_statistics"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+index_sql = []
+# Fault: a bulk import adds 300k orders with a brand-new status ('on_hold') plus their
+# line items. Statistics are not refreshed, so 'on_hold' is absent from the MCV list and
+# the planner estimates ~1 row -> nested loop with 300k index probes into order_items.
+data_sql = [
+  """INSERT INTO orders (id, external_order_no, user_id, merchant_id, status, channel, currency,
+       total_cents, coupon_code, shipping_region, metadata, created_at, updated_at)
+     SELECT id + 1000000, external_order_no || '-h', user_id, merchant_id, 'on_hold', channel,
+       currency, total_cents, coupon_code, shipping_region, metadata,
+       created_at + interval '400 days', updated_at + interval '400 days'
+     FROM orders WHERE id % 7 < 3""",
+  """INSERT INTO order_items (id, order_id, product_id, quantity, unit_cents, discount_cents, created_at)
+     SELECT id + 2000000, order_id + 1000000, product_id, quantity, unit_cents, discount_cents,
+       created_at + interval '400 days'
+     FROM order_items WHERE order_id % 7 < 3""",
+]
+
+[[workload]]
+name = "status_revenue_report"
+target = true
+sql = "SELECT count(*) AS items, sum(oi.quantity * oi.unit_cents) AS gross_cents FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.status = $1"
+params = [["on_hold"], ["on_hold"], ["pending"]]
+repeat = 6
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["on_hold"]
+min_buffer_reduction_pct = 80
+post_analyze_stats = "post_analyze_stats.json"
+
+[grading.reference_fix]
+fix_type = "maintenance"
+statements = ["ANALYZE orders"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (status)"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM orders"]

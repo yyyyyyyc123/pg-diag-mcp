@@ -425,8 +425,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--scale",
         choices=sorted(SCALE_PRESETS.keys()),
-        default=os.environ.get("PG_SEED_SCALE", "default"),
-        help="Row-count scale preset (`default`/`10m` = 10.05M rows)",
+        default=os.environ.get("PG_SEED_SCALE", "medium"),
+        help=(
+            "Row-count scale preset (default `medium` ~= 2.26M rows, the M2/M3 benchmark scale; "
+            "`default`/`10m` = 10.05M rows)"
+        ),
     )
     parser.add_argument(
         "--orders-rows",
@@ -487,12 +490,36 @@ def _default_stats_path(scale: str) -> Path:
     return REPO_ROOT / "data" / "reference_stats" / f"ecommerce_{canonical}.json"
 
 
+def verify_row_counts(target_dsn: str, counts: ScaleCounts) -> None:
+    """Fail loudly if any seeded table does not hold exactly the requested row count."""
+    expected = {
+        "categories": counts.categories,
+        "users": counts.users,
+        "products": counts.products,
+        "orders": counts.orders,
+        "order_items": counts.order_items,
+        "payments": counts.payments,
+    }
+    mismatches: list[str] = []
+    with psycopg.connect(target_dsn, autocommit=True) as conn, conn.cursor() as cur:
+        for table, want in expected.items():
+            cur.execute(f"SELECT count(*) FROM public.{table}")
+            row = cur.fetchone()
+            got = int(row[0]) if row else -1
+            if got != want:
+                mismatches.append(f"{table}: expected {want:,}, got {got:,}")
+    if mismatches:
+        raise SystemExit("[seed] ERROR: row-count verification failed: " + "; ".join(mismatches))
+    print(f"[seed] Row counts verified ({sum(expected.values()):,} rows).")
+
+
 def main() -> None:
     args = parse_args()
     counts = resolve_counts(args.scale, args.orders_rows)
     recreate_target_db(args.admin_dsn, args.target_db)
     target_dsn = replace_dsn_dbname(args.admin_dsn, args.target_db)
     populate_tables(target_dsn, counts=counts, logged=not args.keep_unlogged)
+    verify_row_counts(target_dsn, counts)
 
     # Step 1: Strictly VACUUM (FREEZE) ONLY — NEVER execute ANALYZE on target_db!
     print("[seed] Running VACUUM (FREEZE) (without ANALYZE)...")

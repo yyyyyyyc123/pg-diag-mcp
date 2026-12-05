@@ -37,6 +37,7 @@ A central pitfall in diagnostic benchmarks is embedding hardcoded heuristic diag
 
 ### 2.2 Cross-Machine Statistics Determinism on PostgreSQL 18 (`VACUUM (FREEZE)` + `pg_restore_*_stats`)
 - `scripts/seed_ecommerce.py` populates 6 e-commerce tables (`categories`, `users`, `products`, `orders`, `order_items`, `payments`) inside PostgreSQL using `generate_series` with fixed PRNG seeds (`SELECT setseed(...)`) and power-law skew (`pow(random(), 3)`).
+- **Benchmark scale**: preset `medium` (default since batch 3) — `orders` 700k, `order_items` 1.1M, `payments` 300k, `users` 150k, `products` 9.9k, `categories` 100 (**2,260,000 rows**, 344 MB). Large enough that a full scan of `orders` costs ~15.6k buffers versus ~18 through a good index, small enough that seeding takes ~10 s and a clone < 1 s. After loading, `verify_row_counts` fails the seed unless every table holds exactly the requested row count. Tables are created `UNLOGGED` for load speed and converted with `SET LOGGED` before indexing (template relations are permanent, `relpersistence = 'p'`).
 - **Why Seeding Never Runs `ANALYZE`**:
   1. PostgreSQL's `ANALYZE` uses reservoir random sampling (`AcquireSampleRowsFunc`) whose PRNG is independent of SQL `setseed()`, so running `ANALYZE` on two different machines produces slightly different `most_common_vals` / `histogram_bounds` and risks plan drift.
   2. Therefore, `seed_ecommerce.py` runs **`VACUUM (FREEZE)` ONLY** (freezing tuple XIDs and setting `all_visible`/`all_frozen` visibility-map bits without running `ANALYZE`).
@@ -45,14 +46,20 @@ A central pitfall in diagnostic benchmarks is embedding hardcoded heuristic diag
   5. **Scenario-Specific Statistics**: Scenarios requiring custom or stale statistics import their own dedicated stats JSON file during per-trial `setup` on the cloned database (via `restore_stats_file`), rather than sharing only the global snapshot—followed by actual data modifications when `n_mod_since_analyze` signals are required.
 
 ### 2.3 Strict Per-Run Isolation & Workload Replay (M0/M2/M3)
-Every single `(model, ablation_profile, scenario, trial_id)` run follows an isolated lifecycle:
-1. **Fresh Database Clone**: Clone an ephemeral database from the frozen template via `CREATE DATABASE trial_<id> WITH TEMPLATE bench_template STRATEGY FILE_COPY` (sub-second physical copy on PG 15+).
-2. **Scenario Fault Injection & Workload Replay**:
-   - Apply the scenario's setup script (if any) on the cloned database via the admin connection.
-   - Execute `SELECT pg_stat_statements_reset(0::oid, oid, 0::bigint)` for the cloned database's OID.
-   - **Replay the scenario's workload queries** against the cloned database so `pg_stat_statements` contains clean, realistic execution statistics exclusively for that scenario.
-3. **Fresh MCP Server Process**: Spawn a **brand-new MCP server subprocess** pointed at the cloned database's `mcp_readonly` DSN for that single trial, terminating it immediately after the trial finishes (zero connection-pool, `hypopg`, or prepared-statement leakage across runs).
-4. **Grading & Teardown**: Grade the submitted fix on the cloned database (or a fresh sibling clone), then `DROP DATABASE trial_<id> WITH (FORCE)`.
+Implemented by `src/pg_diag_mcp/bench/scenarios.py` (`ScenarioRunner.trial`). Every `(model, ablation_profile, scenario, trial_id)` run follows an isolated lifecycle:
+1. **Fresh Database Clone**: `CREATE DATABASE <prefix>_<uuid> WITH TEMPLATE bench_template STRATEGY FILE_COPY`.
+   - **Measured cost** (benchmark scale `medium`: 2,260,000 rows, 344 MB template, Docker on the reference Mac, 5 runs each): `FILE_COPY` median **0.71 s** (first run 1.69 s), `WAL_LOG` median 0.76 s; `DROP ... WITH (FORCE)` 0.03–0.09 s. `FILE_COPY` stays the default.
+2. **Scenario setup on the clone (admin role), in this order — the order is load-bearing**:
+   1. `setup.index_sql` (add / drop indexes). Must come first: `CREATE INDEX` rewrites the heap's `pg_class.reltuples` / `relpages`.
+   2. Import the scenario's planner statistics (`setup.stats_file`, default `data/reference_stats/ecommerce_medium.json`) via `pg_restore_*_stats`. Snapshot entries for indexes dropped in step 1 are skipped; indexes created in step 1 keep the deterministic stats `CREATE INDEX` computed for them.
+   3. `setup.data_sql` (bulk inserts, no-op updates, ...). Statistics are deliberately **not** refreshed afterwards — this is how stale statistics, dead tuples and `n_mod_since_analyze` are produced.
+3. **Statement-stats reset & workload replay**:
+   - `SELECT pg_stat_statements_reset(0::oid, <clone dbid>, 0::bigint)` (this clone only).
+   - Replay `[[workload]]` as the dedicated **`bench_app`** role (`LOGIN`, `pg_read_all_data`, `statement_timeout = 60s`; created by `docker/postgres/initdb` and idempotently by `TemplateCloneManager.ensure_bench_roles()` so existing volumes need no re-init). Parameters are sent untyped (OID 0) so `$n` types — and therefore `queryid` — do not depend on Python types.
+   - **Validity gate**: the target's `queryid` (taken from `EXPLAIN (VERBOSE)`'s *Query Identifier*, because `pg_stat_statements` also normalizes constants such as `LIMIT 20` → `$2`, so text matching is unreliable) must rank **#1 by both `total_exec_time` and total shared buffers** among `bench_app` statements; otherwise the scenario is rejected as invalid.
+4. **Fresh MCP Server Process**: `TrialEnv.mcp_server_command(profile)` = `python -m pg_diag_mcp.cli --dsn <clone mcp_readonly DSN> --profile <A–E>`, spawned per trial over stdio and terminated afterwards (no pool / `hypopg` / prepared-statement leakage).
+   - **The agent's own statements never pollute the ranking**: with the default `include_system=False`, `find_slow_queries` also excludes `userid = current_user` (e.g. `compare_queries` / `EXPLAIN ANALYZE` executions by `mcp_readonly`). Note that `mcp_readonly` re-running the target SQL yields the **same `queryid` under a different `userid`**, so without this filter the target would appear twice. Profile **E** (`execute_sql` only) gets no such filter — part of the realistic community baseline.
+5. **Grading & Teardown**: grading uses its own fresh clone in the same fault state (section 4.2), then `DROP DATABASE ... WITH (FORCE)`.
 
 ---
 
@@ -153,11 +160,21 @@ When `pg_stat_statements` is unavailable or disabled (`EXT_MISSING_PG_STAT_STATE
 ### 4.1 Scenario Authoring Rules & Dev / Blind-Test Split
 - **Authoring Invariant — No Nondeterministic `LIMIT`**: Benchmark queries **must never use `LIMIT` without a deterministic `ORDER BY` (including a unique tie-breaker column such as `id`)**. Otherwise, two valid execution plans (e.g., Seq Scan vs Index Scan) can legitimately return different subsets of rows, invalidating equivalence checks.
 - **Anti-Overfitting Split**:
-  - **Dev Set (~40%)**: Used during M1/M2 tool and prompt refinement.
-  - **Blind Test Set (~60%)**: Authored independently by a third party *after* M1 tool code and system prompts are frozen (tagged commit). Dev set and Blind Test set metrics are **always reported in separate tables/columns**; headline claims rely on the Blind Test set.
+  - **Dev Set (~15 scenarios, `scenarios/dev/`)**: Used during M1/M2 tool and prompt refinement. The first three (`dev_001` missing index, `dev_002` heap bloat, `dev_003` stale statistics) are the reference examples for the format.
+  - **Blind Test Set (8–10 scenarios, `scenarios/blind/`)**: Authored independently by a third party *after* M1 tool code and system prompts are frozen (git tag **`m1-freeze`**). Blind authors receive only this section, the scenario format and `scripts/scenario_ctl.py`, never the tool descriptions' tuning history. Dev set and Blind Test set metrics are **always reported in separate tables/columns**; headline claims rely on the Blind Test set.
+- **Scenario Format** (`scenarios/<split>/<id>/scenario.toml`, loaded by `load_scenario`): `id` (= directory name), `split`, `title`, `root_cause` (8-class enum), `user_prompt`; `[setup]` `index_sql` / `stats_file` / `data_sql`; `[[workload]]` entries with `sql` using `$1..$n` placeholders (each once, ascending), `params` (list of parameter lists, cycled), `repeat`, and exactly one `target = true`; `[grading]` `target_params`, `min_buffer_reduction_pct`, `post_analyze_stats`, `reference_fix` and `negative_fixes`.
+- **Mandatory Self-Validation** (`python scripts/scenario_ctl.py validate`, also run by `tests/test_live_scenarios.py`): on fresh clones the target ranks #1 after replay, the **reference fix passes** and **every negative fix fails** (e.g. `CREATE INDEX ON orders (status)` must not "fix" the stale-statistics scenario; plain `VACUUM` must not fix heap bloat). Reference numbers for the three demo scenarios:
+
+  | Scenario | Reference fix | Target buffers before → after | Negative fixes |
+  |---|---|---|---|
+  | `dev_001_orders_by_user_missing_index` | `CREATE INDEX ON orders (user_id, created_at DESC, id DESC)` | 15,616 → 18 (−99.9%) | status index 0%, `VACUUM orders` 0.4% |
+  | `dev_002_products_heap_bloat` | `VACUUM FULL products` | 2,114 → 213 (−89.9%) | plain `VACUUM` 0%, `is_archived` index 0% |
+  | `dev_003_orders_status_stale_stats` | `ANALYZE orders` (→ precomputed stats) | 1,393,504 → 36,763 (−97.4%) | status index 1.1%, `VACUUM orders` 0% |
 
 ### 4.2 Automated Grader Execution & Metrics
-All grading runs on a clean clone of `bench_template` (+ scenario fault state):
+Implemented by `src/pg_diag_mcp/bench/grader.py` (`grade_submission`). All grading runs on a clean clone of `bench_template` (+ scenario fault state, no workload replay). Statuses: `pass`, `fail`, `invalid_submission` (statement not acceptable for its `fix_type`, or it errored), `ungradable` (`config` until its allowlist grader exists).
+- **Target measurement**: `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` of the target with `target_params`, run twice; the second run's root-node `Shared Hit + Shared Read Blocks` is used (the first run may set hint bits).
+- **Accepted `maintenance` statements**: only `VACUUM [FULL|FREEZE|VERBOSE|ANALYZE | (option list)] [table, ...]` and `ANALYZE [VERBOSE] [table, ...]` (no column lists, no other options, no second statement). An `ANALYZE` option inside `VACUUM` is stripped from the executed statement and replaced by the precomputed post-ANALYZE stats import for the named tables (all tables when none are named). Post-ANALYZE stats are generated once per scenario with `scripts/scenario_ctl.py gen-post-analyze <id>` and committed as `post_analyze_stats.json`.
 1. **Primary Metric — `BUFFERS` Reduction (`shared_hit + shared_read`)**:
    - Measured via `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` after `VACUUM` / cache stabilization as needed, deterministic under `max_parallel_workers_per_gather = 0` and `autovacuum = off`.
 2. **Fix-Type Specific Verification**:

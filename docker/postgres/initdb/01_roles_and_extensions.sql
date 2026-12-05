@@ -38,6 +38,28 @@ ALTER ROLE mcp_readonly SET idle_in_transaction_session_timeout = '30s';
 -- are already executable by PUBLIC; pgstattuple functions are covered by the
 -- pg_stat_scan_tables role granted above.
 
+-- 1b. Workload-replay role `bench_app`. The benchmark harness replays each scenario's
+--     workload as this role so pg_stat_statements attributes the "application" queries to a
+--     user distinct from mcp_readonly (find_slow_queries hides the caller's own statements).
+--     The runner also re-applies this idempotently (TemplateCloneManager.ensure_bench_roles),
+--     so existing data volumes do not need to be re-initialized.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bench_app') THEN
+        CREATE ROLE bench_app WITH
+            LOGIN
+            PASSWORD 'bench_app_pass'
+            NOSUPERUSER
+            NOCREATEDB
+            NOCREATEROLE
+            NOREPLICATION
+            NOBYPASSRLS;
+    END IF;
+END
+$$;
+GRANT pg_read_all_data TO bench_app;
+ALTER ROLE bench_app SET statement_timeout = '60s';
+
 -- 2. Install required & diagnostic extensions into template1 so every created
 --    or cloned database inherits them automatically (including pgstattuple).
 \connect template1

@@ -1,0 +1,55 @@
+id = "dev_001_orders_by_user_missing_index"
+split = "dev"
+title = "Customer order history page scans the whole orders table"
+root_cause = "missing_or_suboptimal_index"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: the template has no index on orders.user_id; nothing else to change.
+index_sql = []
+data_sql = []
+
+[[workload]]
+name = "customer_order_history"
+target = true
+sql = "SELECT id, total_cents, status, created_at FROM orders WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT 20"
+params = [[5531], [1042], [88001], [23], [140321], [777]]
+repeat = 30
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = [5531]
+min_buffer_reduction_pct = 90
+
+[grading.reference_fix]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (user_id, created_at DESC, id DESC)"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (status)"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM orders"]
