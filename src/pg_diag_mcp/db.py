@@ -77,7 +77,13 @@ class DatabaseManager:
                 conninfo=self.config.dsn,
                 min_size=self.config.pool_min_size,
                 max_size=self.config.pool_max_size,
-                kwargs={"autocommit": True, "row_factory": dict_row},
+                # prepare_threshold=None: psycopg 3 otherwise server-prepares a statement after
+                # 5 executions on a connection, and PostgreSQL may then switch to a generic
+                # plan that ignores the parameter values. Repeated compare_queries / explain
+                # runs would then silently measure a different plan than the application
+                # (which sends unprepared statements) gets, e.g. a fast plan for a target that
+                # is slow with its real parameters (seen on dev_003).
+                kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": None},
                 configure=self._configure_connection,
                 reset=self._reset_connection,
                 open=True,

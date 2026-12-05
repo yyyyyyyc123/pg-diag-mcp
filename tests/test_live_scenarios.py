@@ -233,6 +233,29 @@ def test_replay_connection_never_prepares_statements(runner: ScenarioRunner) -> 
         assert cur.fetchone()[0] == 0
 
 
+def test_tool_connections_never_prepare_statements(runner: ScenarioRunner) -> None:
+    """Regression: the MCP tools' pool used psycopg's default prepare_threshold (5), so after a
+    few repeated compare_queries PostgreSQL switched dev_003's target to a generic plan that is
+    fast for 'on_hold' -- the agent measured a plan the application never gets."""
+    from pg_diag_mcp.config import ServerConfig
+    from pg_diag_mcp.db import DatabaseManager
+
+    scenario = _scenario("dev_003_orders_status_stale_stats")
+    with runner.prepared_clone(scenario, prefix="it_noprep") as clone:
+        # one pooled connection, so every execution lands on the same backend
+        db = DatabaseManager(ServerConfig(dsn=clone.readonly_dsn, pool_min_size=1, pool_max_size=1))
+        try:
+            for _ in range(12):  # well past psycopg's threshold and the plancache's 5 custom plans
+                with db.readonly_sandbox() as cur:
+                    cur.execute(scenario.target.sql.replace("$1", "%s"), scenario.grading.target_params)
+                    cur.fetchall()
+            with db.readonly_sandbox() as cur:
+                cur.execute("SELECT count(*) AS n FROM pg_prepared_statements")
+                assert cur.fetchone()["n"] == 0
+        finally:
+            db.close()
+
+
 @pytest.mark.parametrize(
     ("scenario_id", "submission", "expected"),
     [
