@@ -148,12 +148,25 @@ def test_live_explain_with_bound_params(cloned_pg18_db: ClonedDatabase) -> None:
 
 
 def test_live_pg18_stats_export_clear_and_restore(cloned_pg18_db: ClonedDatabase) -> None:
-    """Prove `pg_restore_relation_stats` & `pg_restore_attribute_stats` reproduce exact plans."""
+    """Prove `pg_restore_relation_stats` & `pg_restore_attribute_stats` reproduce exact plans.
+
+    Round-trip: export -> clear -> restore -> export again must be byte-identical, and the
+    planner must produce the identical plan (node type, row estimate, total cost).
+    """
+    probe_sql = "SELECT id, email FROM users WHERE tier = 'vip' AND country_code = 'JP'"
+
+    def _plan_signature(dsn: str) -> tuple[str, float, float]:
+        with psycopg.connect(dsn, autocommit=True) as c, c.cursor() as k:
+            k.execute(f"EXPLAIN (COSTS, FORMAT JSON) {probe_sql}")
+            root = k.fetchone()[0][0]["Plan"]
+            return (str(root["Node Type"]), float(root["Plan Rows"]), float(root["Total Cost"]))
+
     mgr = TemplateCloneManager(admin_dsn=ADMIN_DSN, readonly_base_dsn=RO_BASE_DSN)
     with mgr.isolated_trial_db(template_db="bench_template", prefix="it_stats") as stats_db:
         snap = export_stats_snapshot(stats_db.admin_dsn, target_tables=["categories", "users"])
         assert len(snap["relations"]) >= 2
         assert len(snap["attributes"]) >= 4
+        plan_before = _plan_signature(stats_db.admin_dsn)
 
         with psycopg.connect(stats_db.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
             clear_tables_stats(cur, [("public", "categories"), ("public", "users")])
@@ -166,11 +179,45 @@ def test_live_pg18_stats_export_clear_and_restore(cloned_pg18_db: ClonedDatabase
         assert restored["restored_relations"] == len(snap["relations"])
         assert restored["restored_attributes"] == len(snap["attributes"])
 
-        with psycopg.connect(stats_db.readonly_dsn, autocommit=True) as conn, conn.cursor() as cur:
+        # 1. Values must round-trip exactly (not just row counts)
+        snap_after = export_stats_snapshot(
+            stats_db.admin_dsn, target_tables=["categories", "users"]
+        )
+        assert json.dumps(snap_after, sort_keys=True) == json.dumps(snap, sort_keys=True)
+
+        # 2. Planner output must be identical
+        assert _plan_signature(stats_db.admin_dsn) == plan_before
+
+
+def test_live_mcp_readonly_privileges_are_minimal(cloned_pg18_db: ClonedDatabase) -> None:
+    """Layer-1 boundary: mcp_readonly must NOT be able to wipe pg_stat_statements evidence.
+
+    pg_stat_statements_reset() clears shared memory and is not blocked by READ ONLY
+    transactions, so the database role itself must lack EXECUTE on it. pgstattuple_approx
+    (counter-independent bloat metric) must remain usable via pg_stat_scan_tables.
+    """
+    with psycopg.connect(cloned_pg18_db.readonly_dsn, autocommit=True) as ro_conn:
+        with ro_conn.cursor() as cur:
             cur.execute(
-                "SELECT count(*) FROM pg_stats WHERE schemaname = 'public' AND tablename = 'users'"
+                "SELECT has_function_privilege("
+                "'mcp_readonly', 'pg_stat_statements_reset(oid,oid,bigint,boolean)', 'EXECUTE')"
             )
-            assert cur.fetchone()[0] >= 4
+            assert cur.fetchone()[0] is False
+
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                cur.execute("SELECT pg_stat_statements_reset()")
+
+        with ro_conn.cursor() as cur:
+            cur.execute("BEGIN READ ONLY")
+            try:
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    cur.execute("SELECT pg_stat_statements_reset()")
+            finally:
+                cur.execute("ROLLBACK")
+
+        with ro_conn.cursor() as cur:
+            cur.execute("SELECT dead_tuple_percent FROM pgstattuple_approx('orders'::regclass)")
+            assert cur.fetchone() is not None
 
 
 def test_live_pg18_all_seven_tools_and_readonly_boundary(

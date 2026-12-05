@@ -3,9 +3,14 @@
 
 Generates a skewed, realistic e-commerce workload inside PostgreSQL using
 server-side `generate_series` and fixed PRNG seeds (`setseed`) for bit-level
-reproducibility, followed by `VACUUM (FREEZE, ANALYZE)` and template freezing.
+reproducibility, followed by `VACUUM (FREEZE)` (NEVER `ANALYZE`), deterministic
+planner-statistics import via PG 18 `pg_restore_*_stats`, and template freezing.
 
-Default scale (`default` / `10m`) creates 10,050,000 rows across 6 tables:
+A missing reference stats file is a hard error unless `--skip-stats-import` or
+`--bootstrap-reference-stats` is passed explicitly.
+
+NOTE: the benchmark default scale will be reduced to 1-2M rows in batch 3.
+The current `default` / `10m` preset creates 10,050,000 rows across 6 tables:
   - categories:       200
   - users:        500,000
   - products:      49,800
@@ -113,7 +118,9 @@ CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO mcp_readonly;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO mcp_readonly;
+-- Never blanket-GRANT EXECUTE ON ALL FUNCTIONS: it would re-enable
+-- pg_stat_statements_reset() for mcp_readonly (works even in READ ONLY transactions).
+REVOKE EXECUTE ON FUNCTION pg_stat_statements_reset(oid, oid, bigint, boolean) FROM mcp_readonly;
 
 CREATE UNLOGGED TABLE categories (
     id              integer PRIMARY KEY,
@@ -518,9 +525,11 @@ def main() -> None:
                 f"{restored['restored_attributes']} attribute stats."
             )
         else:
-            print(
-                f"[seed] WARNING: Reference stats file not found at {stats_path}. "
-                "Run with --bootstrap-reference-stats on the reference machine to create it."
+            # Hard failure: a template without pg_statistic silently breaks reproducibility.
+            raise SystemExit(
+                f"[seed] ERROR: Reference stats file not found at {stats_path}. "
+                "Run with --bootstrap-reference-stats on the reference machine to create it, "
+                "or pass --skip-stats-import explicitly if you really want a stats-less database."
             )
 
     # Step 3: Lock template database (run_vacuum_freeze=False so restored stats stay untouched!)

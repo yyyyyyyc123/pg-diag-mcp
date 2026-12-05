@@ -61,7 +61,8 @@ Every single `(model, ablation_profile, scenario, trial_id)` run follows an isol
 ### 3.1 Two-Layer Safety Sandbox
 1. **Layer 1 — Database Role (`mcp_readonly`)**:
    - `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION`, `REVOKE CREATE ON SCHEMA public FROM PUBLIC`.
-   - Granted `pg_read_all_data` and `pg_read_all_stats` (required to read query texts in `pg_stat_statements`, `pg_stat_activity`, and column distributions in `pg_stats`), with role-level `statement_timeout = '10s'` and `lock_timeout = '2s'`.
+   - Granted `pg_read_all_data` and `pg_read_all_stats` (required to read query texts in `pg_stat_statements`, `pg_stat_activity`, and column distributions in `pg_stats`), plus `pg_stat_scan_tables` (required for `pgstattuple_approx`), with role-level `statement_timeout = '10s'` and `lock_timeout = '2s'`.
+   - **No blanket `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public`.** Such a grant re-enables functions that extensions deliberately revoke from `PUBLIC`, most importantly `pg_stat_statements_reset()`, which clears shared memory and is **not** blocked by `READ ONLY` transactions (an agent, especially Profile E via `execute_sql`, could wipe the scenario's workload evidence). `pg_stat_statements_reset` is explicitly revoked from `mcp_readonly`; a live test asserts `permission denied`. Layer 2's function blocklist is defense-in-depth only and must never be the sole barrier.
 2. **Layer 2 — `sqlglot` AST Guard & Transaction Rollback**:
    - Rejects empty inputs, syntax errors, multi-statement strings (`len(statements) != 1`), DDL/maintenance statements (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `VACUUM`, `ANALYZE`, `SET`, `COPY`), and side-effect/admin functions (`nextval`, `setval`, `pg_sleep`, `pg_terminate_backend`, `pg_read_file`, `lo_import`, etc.).
    - Recursively walks CTE subtrees to catch **writable CTEs** (`WITH d AS (DELETE ...) SELECT * FROM d`), classifying them as `WRITE_DML` rather than `READ`.
@@ -146,7 +147,10 @@ All grading runs on a clean clone of `bench_template` (+ scenario fault state):
 2. **Fix-Type Specific Verification**:
    - **`index`**:
      - Enforces `1 <= len(statements) <= 3`, each validated as `CREATE [UNIQUE] INDEX` via `sqlglot`.
-     - Executes index creation on the cloned DB, runs `ANALYZE` on the indexed table(s), measures post-fix `BUFFERS`, and records **`added_index_bytes`** (`SUM(pg_relation_size(index_oid))`) as an explicit cost/efficiency metric.
+     - Executes index creation on the cloned DB, measures post-fix `BUFFERS`, and records **`added_index_bytes`** (`SUM(pg_relation_size(index_oid))`) as an explicit cost/efficiency metric.
+     - **Never runs `ANALYZE` after index creation.** Doing so would (a) reintroduce reservoir-sampling nondeterminism, and (b) silently repair stale statistics, so in a `stale_or_missing_statistics` scenario *any* index suggestion would be falsely graded as a pass.
+     - Because `CREATE INDEX` itself overwrites the heap's `pg_class.reltuples` / `relpages`, the grader **re-imports the scenario's reference statistics** (`pg_restore_relation_stats` / `pg_restore_attribute_stats`) immediately after the index DDL and before measurement.
+     - Expression indexes need expression statistics that only `ANALYZE` produces. If a scenario lists an expression index as an acceptable fix, its reference stats file must pre-include stats for that index expression (exported on the reference machine); otherwise the planner falls back to default selectivity.
    - **`rewrite`**:
      - **Grader SQL Safety**: The submitted rewritten query is validated by the exact same `sqlglot` guard (`len(statements) == 1`, `StatementKind.READ`, no side-effect functions) and executed strictly inside a **`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY`** transaction with `statement_timeout`.
      - **Multiset + Floating-Point Tolerance Equivalence**:
@@ -155,11 +159,15 @@ All grading runs on a clean clone of `bench_template` (+ scenario fault state):
        - Integer, numeric, text, boolean, date/timestamp, and NULL values require exact canonical equality; `real` (`float4`, OID 700) and `double precision` (`float8`, OID 701) values are compared within relative/absolute tolerance (`rel_tol = 1e-6`, `abs_tol = 1e-8`, `NaN == NaN`) via canonicalized precision bucketing + pairwise verification.
        - Rewrites that fail equivalence receive **0 points** regardless of speedup.
    - **`maintenance` (`VACUUM` / `ANALYZE`)**:
-     - Executed by the grader admin connection on the cloned DB.
+     - Executed by the grader admin connection on the cloned DB. This is the **only** fix type under which statistics may change.
+     - **Deterministic `ANALYZE` substitution**: when the submitted statements contain `ANALYZE <table>`, the grader does not run a sampling `ANALYZE`; it imports that scenario's precomputed "post-ANALYZE" reference stats for `<table>` (exported once on the reference machine). The result is identical across runs and machines.
      - **VACUUM Calibration**: Standard `VACUUM` marks dead space reusable and updates the Visibility Map without compacting non-trailing heap pages (`VACUUM FULL`), so sequential scan `BUFFERS` on a heap-only query may not drop as sharply as index scans. Therefore, bloat/vacuum scenarios calibrate scenario-specific thresholds and measure **dead-tuple ratio reduction (`n_dead_tup / (n_live_tup + n_dead_tup)`) and `Heap Fetches` / visibility-map improvement** alongside `BUFFERS`.
    - **`config`**:
      - Validated against an allowlist of safe session/planner GUCs (`SET LOCAL <param> = <val>`), then evaluated via `EXPLAIN (ANALYZE, BUFFERS)`.
 3. **Secondary Metric**: Exact match of `root_cause` against the scenario's reference `RootCauseCategory`.
+
+### 4.3 Scenario Exclusions
+- **Extended statistics (`CREATE STATISTICS`)** cannot be exported/imported via `pg_restore_*_stats` on PostgreSQL 18, and populating them requires a sampling `ANALYZE`. Scenarios whose intended fix is `CREATE STATISTICS` (multi-column correlation misestimates) are therefore **excluded from M2** until a deterministic path exists; this limitation is disclosed in `README.md`.
 
 ---
 

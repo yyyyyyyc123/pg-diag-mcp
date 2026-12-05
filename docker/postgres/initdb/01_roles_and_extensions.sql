@@ -23,11 +23,20 @@ $$;
 -- Grant read-only access across all user tables & statistics
 GRANT pg_read_all_data TO mcp_readonly;
 GRANT pg_read_all_stats TO mcp_readonly;
+-- pg_stat_scan_tables: required for pgstattuple_approx() (counter-independent bloat metric)
+GRANT pg_stat_scan_tables TO mcp_readonly;
 
 -- Enforce conservative server-side timeouts on the diagnostic role
 ALTER ROLE mcp_readonly SET statement_timeout = '10s';
 ALTER ROLE mcp_readonly SET lock_timeout = '2s';
 ALTER ROLE mcp_readonly SET idle_in_transaction_session_timeout = '30s';
+
+-- NOTE: Never use `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO mcp_readonly`.
+-- That blanket grant re-enables functions that extensions deliberately REVOKE from
+-- PUBLIC -- most importantly pg_stat_statements_reset(), which clears shared memory
+-- and is NOT blocked by READ ONLY transactions. hypopg / pg_trgm / btree_* functions
+-- are already executable by PUBLIC; pgstattuple functions are covered by the
+-- pg_stat_scan_tables role granted above.
 
 -- 2. Install required & diagnostic extensions into template1 so every created
 --    or cloned database inherits them automatically (including pgstattuple).
@@ -42,7 +51,7 @@ CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO mcp_readonly;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO mcp_readonly;
+REVOKE EXECUTE ON FUNCTION pg_stat_statements_reset(oid, oid, bigint, boolean) FROM mcp_readonly;
 
 -- 3. Also enable extensions in the default `postgres` maintenance database
 \connect postgres
@@ -56,4 +65,4 @@ CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO mcp_readonly;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO mcp_readonly;
+REVOKE EXECUTE ON FUNCTION pg_stat_statements_reset(oid, oid, bigint, boolean) FROM mcp_readonly;

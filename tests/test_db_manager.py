@@ -66,6 +66,32 @@ def test_isolated_trial_db_clones_with_file_copy_and_drops_on_exit() -> None:
     assert "WITH (FORCE)" in executed_queries[-1]
 
 
+def test_no_blanket_function_grant_to_mcp_readonly() -> None:
+    """Regression: a blanket EXECUTE grant re-enables pg_stat_statements_reset() for mcp_readonly."""
+    import importlib.util
+    import re
+    import sys
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[1]
+    initdb_sql = (repo / "docker" / "postgres" / "initdb" / "01_roles_and_extensions.sql").read_text(
+        encoding="utf-8"
+    )
+
+    script_path = repo / "scripts" / "seed_ecommerce.py"
+    spec = importlib.util.spec_from_file_location("seed_ecommerce_grants", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["seed_ecommerce_grants"] = mod
+    spec.loader.exec_module(mod)
+
+    blanket = re.compile(r"^\s*GRANT\s+EXECUTE\s+ON\s+ALL\s+FUNCTIONS", re.IGNORECASE | re.MULTILINE)
+    for name, text in (("initdb", initdb_sql), ("seed SCHEMA_DDL", mod.SCHEMA_DDL)):
+        assert not blanket.search(text), f"blanket EXECUTE grant found in {name}"
+        assert "REVOKE EXECUTE ON FUNCTION pg_stat_statements_reset" in text, name
+    assert "GRANT pg_stat_scan_tables TO mcp_readonly" in initdb_sql
+
+
 def test_seed_ecommerce_queries_pass_psycopg_placeholder_parser() -> None:
     """Ensure every parameterized SQL statement in seed_ecommerce.py parses cleanly in psycopg3."""
     import importlib.util
