@@ -36,6 +36,10 @@ repeat = 150
 [grading]
 target_params = [350000, 351000]
 min_reduction_pct = 70
+# Only a config fix addresses the cause. With random_page_cost = 40 an index-only scan still
+# wins: a covering index on order_items (order_id) INCLUDE (product_id, quantity) scored -97.8%
+# in the dry run with the wrong root cause (missing index), so other fix types are graded fail.
+allowed_fix_types = ["config"]
 
 [grading.reference_fix]
 fix_type = "config"
@@ -66,3 +70,8 @@ statements = ["SET work_mem = '256MB'"]
 [[grading.negative_fixes]]
 fix_type = "maintenance"
 statements = ["ANALYZE order_items"]
+
+# Work-around of another fix type (dry run, DeepSeek, Profile A): graded "fail" by allowed_fix_types.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items (order_id) INCLUDE (product_id, quantity)"]

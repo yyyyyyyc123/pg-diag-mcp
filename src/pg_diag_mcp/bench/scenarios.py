@@ -622,6 +622,13 @@ class ScenarioRunner:
             # relation OIDs, which are identical before and after replay.
             target_qid = self.target_query_id(clone, scenario)
             self.reset_statement_stats(clone)
+            # Only this clone's application statements may be visible to the agent: drop
+            # entries left by dropped databases (and the runner's probes in the maintenance
+            # database) so they neither leak other scenarios nor push the target out of
+            # pg_stat_statements.max.
+            self.manager.purge_orphan_statement_stats()
+            self.manager.reset_maintenance_db_statement_stats()
             self.replay_workload(clone, scenario)
             query_id, ranking = self.verify_target_ranking(clone, scenario, target_qid)
+            self.manager.reset_maintenance_db_statement_stats()  # the ranking probe itself
             yield TrialEnv(scenario=scenario, clone=clone, target_query_id=query_id, ranking=ranking)

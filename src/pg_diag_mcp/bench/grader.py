@@ -17,6 +17,9 @@ Each grading run uses a fresh clone in the scenario's fault state (no workload r
      the named tables / columns. A missing post-ANALYZE file makes the result `ungradable`.
    - `rewrite`: exactly one SELECT; multiset-equivalent to the original under EVERY workload
      parameter set (read-only role, REPEATABLE READ READ ONLY), then measured like the rest.
+     A rewrite may keep the `$n` that pg_stat_statements put in place of the target's
+     constants (agents only see the normalized text): those placeholders are bound to the
+     constants' values (`normalized_constants`).
    - `config`: allow-listed `SET` / `RESET` / `ALTER {SYSTEM|DATABASE|ROLE} SET|RESET`
      statements, graded as the equivalent session setting (RESET/DEFAULT = server default),
      read back from pg_settings and range-checked; `enable_*` only when switched on.
@@ -780,6 +783,117 @@ def _apply_maintenance_fix(clone: ClonedDatabase, scenario: Scenario, statements
     return {"executed": executed, "post_analyze_stats_tables": analyzed}
 
 
+_PLACEHOLDER_RE = re.compile(r"\$(\d+)")
+_NUMBER_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+
+
+def _constant_value(span: str) -> str | None:
+    """The text value of a literal that pg_stat_statements replaced by `$n`: a plain or E''-less
+    string literal (quotes doubled inside) or a number. Anything else is not supported."""
+    span = span.strip()
+    if len(span) >= 2 and span[0] == "'" and span[-1] == "'":
+        body = span[1:-1]
+        if "'" in body.replace("''", ""):
+            return None
+        return body.replace("''", "'")
+    if _NUMBER_RE.match(span):
+        return span
+    return None
+
+
+def align_normalized_constants(original_sql: str, normalized_sql: str, n_params: int) -> dict[int, str]:
+    """Map each constant placeholder of a pg_stat_statements text (`$n`, n > n_params) to the
+    value of the literal it replaced in `original_sql`, by walking both texts segment by
+    segment. Raises GradingError when the texts do not line up or a literal is unsupported."""
+    parts = _PLACEHOLDER_RE.split(normalized_sql)
+    # parts = [text0, n1, text1, n2, text2, ...]
+    texts, numbers = parts[0::2], [int(x) for x in parts[1::2]]
+    if not original_sql.startswith(texts[0]):
+        raise GradingError("normalized target text does not match the scenario SQL")
+    pos = len(texts[0])
+    out: dict[int, str] = {}
+    for i, n in enumerate(numbers):
+        nxt = texts[i + 1]
+        if n <= n_params:
+            token = f"${n}"
+            if not original_sql.startswith(token, pos):
+                raise GradingError("normalized target text does not match the scenario SQL")
+            pos += len(token)
+        else:
+            if nxt:
+                end = original_sql.find(nxt, pos)
+            elif i + 1 == len(numbers):
+                end = len(original_sql)
+            else:
+                end = -1  # two adjacent placeholders: ambiguous
+            if end <= pos:
+                raise GradingError("normalized target text does not match the scenario SQL")
+            value = _constant_value(original_sql[pos:end])
+            if value is None:
+                raise GradingError(f"unsupported normalized constant {original_sql[pos:end]!r}")
+            out[n] = value
+            pos = end
+        if not original_sql.startswith(nxt, pos):
+            raise GradingError("normalized target text does not match the scenario SQL")
+        pos += len(nxt)
+    if pos != len(original_sql):
+        raise GradingError("normalized target text does not match the scenario SQL")
+    return out
+
+
+def normalized_constants(clone: ClonedDatabase, scenario: Scenario) -> dict[int, str]:
+    """The constants of the target query as pg_stat_statements numbers them in the text agents
+    see: the target is run once on the clone with its params bound (as the application runs
+    it), its entry is found by query identifier, and its text aligned with the scenario SQL.
+
+    Returns {} when the target has no constants or pg_stat_statements is unavailable."""
+    sql_text = scenario.target.sql
+    params = scenario.grading.target_params
+    bound, bound_params = _bind_graded_query(sql_text, params)
+    try:
+        with psycopg.connect(clone.admin_dsn, autocommit=True) as conn:
+            conn.adapters.register_dumper(str, StrDumperUnknown)
+            conn.prepare_threshold = None
+            with conn.cursor() as cur:
+                cur.execute("SET pg_stat_statements.track = 'none'")
+                cur.execute(f"EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) {bound}", bound_params)
+                row = cur.fetchone()
+                queryid = (row[0][0] if row else {}).get("Query Identifier")
+                if queryid is None:
+                    return {}
+                cur.execute("SELECT oid FROM pg_database WHERE datname = current_database()")
+                dbid = cur.fetchone()[0]
+                cur.execute("SELECT pg_stat_statements_reset(0::oid, %s::oid, %s::bigint)", (dbid, queryid))
+                cur.execute("SET pg_stat_statements.track = 'top'")
+                with conn.transaction():
+                    cur.execute("SET TRANSACTION READ ONLY")
+                    cur.execute("SET LOCAL statement_timeout = '180s'")
+                    cur.execute(bound, bound_params)
+                    cur.fetchall()
+                cur.execute("SET pg_stat_statements.track = 'none'")
+                cur.execute(
+                    "SELECT query FROM pg_stat_statements WHERE dbid = %s AND queryid = %s",
+                    (dbid, queryid),
+                )
+                found = cur.fetchone()
+    except psycopg.Error:
+        return {}
+    if not found:
+        return {}
+    n_params = max(analyze_sql(sql_text).placeholders, default=0)
+    return align_normalized_constants(sql_text, found[0].rstrip().rstrip(";"), n_params)
+
+
+def _with_constants(params: Sequence[Any], constants: dict[int, str], needed: int) -> list[Any]:
+    """`params` extended with the normalized constants up to placeholder `$needed`."""
+    out = list(params)
+    for n in range(len(out) + 1, needed + 1):
+        if n not in constants:
+            break  # bind_positional_params reports the missing placeholder
+        out.append(constants[n])
+    return out
+
+
 def rewrite_param_sets(scenario: Scenario) -> list[list[Any]]:
     """target_params first, then every distinct parameter set the workload replays."""
     out: list[list[Any]] = [list(scenario.grading.target_params)]
@@ -789,13 +903,32 @@ def rewrite_param_sets(scenario: Scenario) -> list[list[Any]]:
     return out
 
 
+def _max_placeholder(sql_text: str) -> int:
+    try:
+        return max(analyze_sql(sql_text).placeholders, default=0)
+    except DiagnosticToolError:
+        return 0  # rejected later with the parser's own message
+
+
+def _rewrite_constants(clone: ClonedDatabase, scenario: Scenario, statements: list[str]) -> dict[int, str]:
+    """Normalized constants, looked up only when the rewrite uses more placeholders than the
+    workload binds (a rewrite written against the original text needs none)."""
+    if len(statements) != 1:
+        return {}
+    if _max_placeholder(statements[0]) <= len(scenario.grading.target_params):
+        return {}
+    return normalized_constants(clone, scenario)
+
+
 def _grade_rewrite(
     clone: ClonedDatabase,
     scenario: Scenario,
     statements: list[str],
+    constants: dict[int, str] | None = None,
 ) -> tuple[bool, dict[str, Any]]:
     """Equivalence under EVERY workload parameter set (catches values hard-coded into the
-    rewrite), judged as the read-only role in REPEATABLE READ READ ONLY transactions."""
+    rewrite), judged as the read-only role in REPEATABLE READ READ ONLY transactions.
+    Placeholders beyond the workload's params are bound to `constants`."""
     if len(statements) != 1:
         raise GradingError("rewrite fixes need exactly one SELECT statement")
     try:
@@ -811,12 +944,13 @@ def _grade_rewrite(
     try:
         for params in rewrite_param_sets(scenario):
             text_params = _text_params(params)
+            rew_params = _with_constants(text_params, constants or {}, max(rew.placeholders, default=0))
             try:
                 orig_bound, orig_p = bind_positional_params(
                     orig.normalized_sql, orig.placeholders, text_params
                 )
                 rew_bound, rew_p = bind_positional_params(
-                    rew.normalized_sql, rew.placeholders, text_params
+                    rew.normalized_sql, rew.placeholders, rew_params
                 )
                 with db.readonly_sandbox(repeatable_read=True) as cur:
                     eq = compute_equivalence_on_cursor(
@@ -897,16 +1031,22 @@ def grade_submission(
             }
         try:
             if sub.fix_type == "rewrite":
-                equivalent, details = _grade_rewrite(clone, scenario, sub.statements)
+                constants = _rewrite_constants(clone, scenario, sub.statements)
+                if constants:
+                    result.details["normalized_constants"] = {f"${n}": v for n, v in constants.items()}
+                equivalent, details = _grade_rewrite(clone, scenario, sub.statements, constants)
                 result.details.update(details)
                 if not equivalent:
                     result.status = "fail"
                     result.reason = "rewritten query is not result-equivalent for every workload parameter set (0 points)"
                     return result
-                after = measure_query(clone, sub.statements[0], target_params)
+                rewrite_params = _with_constants(
+                    _text_params(target_params), constants, _max_placeholder(sub.statements[0])
+                )
+                after = measure_query(clone, sub.statements[0], rewrite_params)
                 if time_runs > 0:
                     result.details["timing"]["post_fix"] = time_query(
-                        clone, sub.statements[0], target_params, runs=time_runs
+                        clone, sub.statements[0], rewrite_params, runs=time_runs
                     )
             elif sub.fix_type == "config":
                 actions = [parse_config_statement(stmt) for stmt in sub.statements]

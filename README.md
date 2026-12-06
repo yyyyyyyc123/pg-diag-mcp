@@ -65,6 +65,6 @@ Scenarios live in `scenarios/<dev|blind>/<id>/scenario.toml`; the format, setup 
 
 - [x] **M0**: `docs/DESIGN.md`, repository skeleton, pinned PG 18.7 + source-built `hypopg` + `pg_stat_statements` + `pgstattuple` Docker setup, deterministic e-commerce generator (`tiny` … `10m`, default `medium`), PG18 statistics export/import, `TEMPLATE` clone manager.
 - [x] **M1**: 7 diagnostic MCP tools (`auto_sample`, same-connection `hypopg`, float-tolerant `compare_queries`, 3-tier degradation), 2-layer safety sandbox, ablation profiles `A`–`E`, unit tests.
-- [ ] **M2**: Scenario runner (clone → setup → `bench_app` replay → validity gate), deterministic grader and all 12 self-validating dev scenarios (six target classes × 2) are done; remaining: a dry run of real models on the dev set, then the third-party blind set (8–10) after the final `m1-freeze` tag.
+- [ ] **M2**: Scenario runner (clone → setup → `bench_app` replay → validity gate), deterministic grader and all 12 self-validating dev scenarios (six target classes × 2) are done; agent harness and dry-run script (`scripts/dry_run.py`) done, first dry run (DeepSeek, Profiles A/E) fixed several benchmark bugs (DESIGN 5.4); remaining: a clean re-run, then the third-party blind set (8–10) after the final `m1-freeze` tag.
 - [ ] **M3**: Pre-registration + multi-model LiteLLM runner + bootstrap CIs + token & USD cost reports.
 - [ ] **M4**: Final benchmark charts, demo GIF, MCP directory publishing.

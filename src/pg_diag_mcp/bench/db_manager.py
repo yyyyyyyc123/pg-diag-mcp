@@ -44,6 +44,17 @@ def replace_dsn_dbname(dsn: str, dbname: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, f"/{dbname}", parts.query, parts.fragment))
 
 
+def reset_statement_stats_for_db(cur: psycopg.Cursor, dbid: int) -> None:
+    """pg_stat_statements_reset for one database on an autocommit admin cursor (no-op if the
+    extension is not installed in the connected database)."""
+    try:
+        # The reset call would otherwise be recorded itself, right after it ran.
+        cur.execute("SET pg_stat_statements.track = 'none'")
+        cur.execute("SELECT pg_stat_statements_reset(0::oid, %s::oid, 0::bigint)", (dbid,))
+    except psycopg.Error:
+        pass
+
+
 @dataclass(frozen=True)
 class ClonedDatabase:
     """Connection metadata for an isolated per-trial cloned database."""
@@ -204,12 +215,46 @@ class TemplateCloneManager:
         )
 
     def drop_database(self, target_db: str) -> None:
-        """Force-drop a cloned trial database."""
+        """Force-drop a cloned trial database and forget its pg_stat_statements entries.
+
+        pg_stat_statements is instance-wide and keeps entries of dropped databases: thousands
+        of them piled up over test / validate / dry runs, so a role that reads the raw view
+        (Profile E) saw earlier scenarios' queries and even their fault-injection SQL, and at
+        `pg_stat_statements.max` the least-called entries -- a target called 8 times -- were
+        evicted during a trial.
+        """
         validate_identifier(target_db)
         with self._connect_admin() as conn, conn.cursor() as cur:
+            cur.execute("SELECT oid FROM pg_database WHERE datname = %s", (target_db,))
+            row = cur.fetchone()
             cur.execute(
                 sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(target_db))
             )
+            if row is not None:
+                reset_statement_stats_for_db(cur, int(row[0]))
+
+    def purge_orphan_statement_stats(self) -> int:
+        """Reset pg_stat_statements entries of databases that no longer exist."""
+        with self._connect_admin() as conn, conn.cursor() as cur:
+            try:
+                cur.execute(
+                    "SELECT DISTINCT dbid FROM pg_stat_statements "
+                    "WHERE dbid NOT IN (SELECT oid FROM pg_database)"
+                )
+            except psycopg.Error:
+                return 0  # extension not available in the maintenance database
+            dbids = [int(r[0]) for r in cur.fetchall()]
+            for dbid in dbids:
+                reset_statement_stats_for_db(cur, dbid)
+            return len(dbids)
+
+    def reset_maintenance_db_statement_stats(self) -> None:
+        """Forget statements recorded in the admin's maintenance database (the runner's own
+        ranking / setup probes), which a raw pg_stat_statements reader would otherwise see."""
+        with self._connect_admin() as conn, conn.cursor() as cur:
+            cur.execute("SET pg_stat_statements.track = 'none'")
+            cur.execute("SELECT oid FROM pg_database WHERE datname = current_database()")
+            reset_statement_stats_for_db(cur, int(cur.fetchone()[0]))
 
     @contextmanager
     def isolated_trial_db(

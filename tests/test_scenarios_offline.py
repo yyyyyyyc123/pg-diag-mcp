@@ -520,3 +520,18 @@ def test_disallowed_fix_type_is_graded_fail_before_any_clone_work() -> None:
     # dev_003 documents the statistics-hiding rewrites as negatives
     rewrites = [n for n in s.grading.negative_fixes if n.fix_type == "rewrite"]
     assert any("status || ''" in n.statements[0] for n in rewrites)
+
+
+def test_normalized_constants_are_aligned_with_the_scenario_sql() -> None:
+    import pytest as _pytest
+
+    from pg_diag_mcp.bench.grader import GradingError, align_normalized_constants
+
+    orig = "SELECT count(*) FROM orders WHERE (created_at AT TIME ZONE 'UTC')::date = $1 AND n > -2.5 AND s = 'it''s'"
+    norm = "SELECT count(*) FROM orders WHERE (created_at AT TIME ZONE $2)::date = $1 AND n > $3 AND s = $4"
+    assert align_normalized_constants(orig, norm, 1) == {2: "UTC", 3: "-2.5", 4: "it's"}
+    assert align_normalized_constants("SELECT 1 LIMIT 10", "SELECT $1 LIMIT $2", 0) == {1: "1", 2: "10"}
+    with _pytest.raises(GradingError):
+        align_normalized_constants(orig, norm.replace("orders", "users"), 1)
+    with _pytest.raises(GradingError, match="unsupported"):
+        align_normalized_constants("SELECT x FROM t WHERE a = ARRAY[1]", "SELECT x FROM t WHERE a = $1", 0)

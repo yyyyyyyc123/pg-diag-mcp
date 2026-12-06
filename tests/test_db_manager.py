@@ -62,8 +62,10 @@ def test_isolated_trial_db_clones_with_file_copy_and_drops_on_exit() -> None:
     joined = "\n".join(executed_queries)
     assert "STRATEGY FILE_COPY" in joined
     assert "pg_stat_statements_reset" in joined
-    assert executed_queries[-1].startswith('DROP DATABASE IF EXISTS "trial_')
-    assert "WITH (FORCE)" in executed_queries[-1]
+    # The clone's pg_stat_statements entries outlive it, so they are reset right after the drop.
+    drop_idx = max(i for i, q in enumerate(executed_queries) if q.startswith('DROP DATABASE IF EXISTS "trial_'))
+    assert "WITH (FORCE)" in executed_queries[drop_idx]
+    assert any("pg_stat_statements_reset" in q for q in executed_queries[drop_idx + 1:])
 
 
 def test_no_blanket_function_grant_to_mcp_readonly() -> None:

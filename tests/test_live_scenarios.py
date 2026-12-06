@@ -641,3 +641,65 @@ def test_post_analyze_import_keeps_pages_a_vacuum_just_wrote(
         assert relpages == actual < 20_000
     else:
         assert relpages > 80_000
+
+
+def test_trial_sees_no_statements_of_dropped_or_maintenance_databases(runner: ScenarioRunner) -> None:
+    """Regression (dev-set dry run): pg_stat_statements kept ~9.6k entries of ~2.9k dropped
+    clones. Profile E's raw view showed earlier scenarios' queries and fault-injection SQL, and
+    at pg_stat_statements.max a target called 8 times was evicted mid-trial."""
+    scenario = _scenario("dev_001_orders_by_user_missing_index")
+    # Leave an orphan behind the way old runs did: a clone dropped without the cleanup.
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
+        conn.execute("DROP DATABASE IF EXISTS pss_orphan_probe WITH (FORCE)")
+        conn.execute("CREATE DATABASE pss_orphan_probe TEMPLATE bench_template")
+    orphan_dsn = ADMIN_DSN.rsplit("/", 1)[0] + "/pss_orphan_probe"
+    with psycopg.connect(orphan_dsn, autocommit=True) as conn:
+        conn.execute("SELECT count(*) FROM orders WHERE status = 'disputed'")
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
+        conn.execute("DROP DATABASE pss_orphan_probe WITH (FORCE)")  # raw DROP: entry orphaned
+    with runner.trial(scenario, prefix="it_pss") as env:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
+            orphans, maintenance, clone_oid = conn.execute(
+                """
+                SELECT count(*) FILTER (WHERE dbid NOT IN (SELECT oid FROM pg_database)),
+                       count(*) FILTER (WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())),
+                       (SELECT oid FROM pg_database WHERE datname = %s)
+                FROM pg_stat_statements
+                """,
+                (env.clone.db_name,),
+            ).fetchone()
+        assert orphans == 0 and maintenance == 0, (orphans, maintenance)
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
+        left = conn.execute(
+            "SELECT count(*) FROM pg_stat_statements WHERE dbid = %s", (clone_oid,)
+        ).fetchone()[0]
+    assert left == 0  # dropping a clone forgets its statements
+
+
+def test_rewrite_may_keep_normalized_constant_placeholders(runner: ScenarioRunner) -> None:
+    """Agents see `(created_at AT TIME ZONE $2)::date = $1`: pg_stat_statements replaced the
+    'UTC' literal by $2. A rewrite that keeps $2 is graded with $2 bound to 'UTC'."""
+    scenario = _scenario("dev_006_daily_report_wrapped_date_column")
+    res = grade_submission(
+        runner,
+        scenario,
+        _sub(
+            "non_sargable_predicate",
+            "rewrite",
+            "SELECT count(*) AS orders, sum(total_cents) AS revenue_cents FROM orders "
+            "WHERE created_at >= ($1::date)::timestamp AT TIME ZONE $2 "
+            "AND created_at < (($1::date + 1))::timestamp AT TIME ZONE $2",
+        ),
+    )
+    assert res.details["normalized_constants"] == {"$2": "UTC"}
+    assert all(c["results_identical"] for c in res.details["equivalence_checks"])
+    assert res.status == "pass", res.reason
+
+    beyond = grade_submission(
+        runner,
+        scenario,
+        _sub("non_sargable_predicate", "rewrite",
+             "SELECT count(*) AS orders, sum(total_cents) AS revenue_cents FROM orders "
+             "WHERE created_at >= ($1::date)::timestamp AT TIME ZONE $3"),
+    )
+    assert beyond.status == "invalid_submission" and "$3" in beyond.reason
