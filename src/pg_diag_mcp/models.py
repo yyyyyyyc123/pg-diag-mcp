@@ -56,7 +56,8 @@ class DiagnosisSubmission(BaseModel):
             "invalid), the single "
             "rewritten SELECT query for 'rewrite', VACUUM / ANALYZE / REINDEX {INDEX|TABLE} / "
             "CLUSTER statements on user tables for 'maintenance', "
-            "or SET statements for 'config'."
+            "or, for 'config', one SET / RESET / ALTER {SYSTEM|DATABASE|ROLE} ... SET|RESET "
+            "statement per entry."
         ),
     )
     rationale: str = Field(

@@ -1,0 +1,101 @@
+id = "dev_013_customer_stats_aggregate_whole_table"
+split = "dev"
+title = "Customer profile joins a per-user aggregate of all orders, then keeps one user"
+root_cause = "suboptimal_join_or_subquery"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: the customer profile page looks a customer up by email and joins a derived table that
+# aggregates orders per user (order count, total spent, last order). The filter is on
+# users.email, not on the grouping key, so PostgreSQL cannot push it into the grouped
+# subquery: every call aggregates all 700k orders into ~137k groups (~15.6k blocks) to keep
+# one. orders.user_id is indexed; joining first and grouping afterwards reads ~12 blocks for
+# the graded customer (~60 for one with ~56 orders).
+index_sql = ["CREATE INDEX idx_orders_user_id ON orders (user_id)"]
+data_sql = []
+
+[[workload]]
+name = "customer_profile_stats"
+target = true
+sql = "SELECT u.id, u.email, u.tier, t.order_count, t.total_spent_cents, t.last_order_at FROM users u JOIN (SELECT user_id, count(*) AS order_count, sum(total_cents) AS total_spent_cents, max(created_at) AS last_order_at FROM orders GROUP BY user_id) t ON t.user_id = u.id WHERE u.email = $1"
+# user140001 has no orders: the original returns no row for them, which a rewrite must keep.
+# Graded with user145007 (high id): with an index on (user_id) the planner can merge-join the
+# grouped subquery and stop as soon as it passes the customer's id, so a low id such as 812
+# would let an index "fix" read only the start of the index. A high id makes it read all of it.
+params = [["user145007@yahoo.com"], ["user812@yahoo.com"], ["user391@outlook.com"], ["user2048@corp.io"], ["user1042@yahoo.com"], ["user140001@outlook.com"]]
+repeat = 8
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["user145007@yahoo.com"]
+min_reduction_pct = 90
+
+# Join first, aggregate the one customer's orders. Inner join + GROUP BY returns no row for a
+# customer without orders, exactly like the original.
+[grading.reference_fix]
+fix_type = "rewrite"
+statements = ["SELECT u.id, u.email, u.tier, count(*) AS order_count, sum(o.total_cents) AS total_spent_cents, max(o.created_at) AS last_order_at FROM users u JOIN orders o ON o.user_id = u.id WHERE u.email = $1 GROUP BY u.id, u.email, u.tier"]
+
+# Correlate the aggregate with LATERAL; the inner GROUP BY keeps "no orders -> no row".
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT u.id, u.email, u.tier, t.order_count, t.total_spent_cents, t.last_order_at FROM users u CROSS JOIN LATERAL (SELECT count(*) AS order_count, sum(o.total_cents) AS total_spent_cents, max(o.created_at) AS last_order_at FROM orders o WHERE o.user_id = u.id GROUP BY o.user_id) t WHERE u.email = $1"]
+
+# Restrict the grouped subquery to the customer's id inside it.
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT u.id, u.email, u.tier, t.order_count, t.total_spent_cents, t.last_order_at FROM users u JOIN (SELECT user_id, count(*) AS order_count, sum(total_cents) AS total_spent_cents, max(created_at) AS last_order_at FROM orders WHERE user_id = (SELECT id FROM users WHERE email = $1) GROUP BY user_id) t ON t.user_id = u.id WHERE u.email = $1"]
+
+# Not equivalent: an aggregate without GROUP BY always returns a row, so a customer without
+# orders shows up with order_count = 0.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT u.id, u.email, u.tier, t.order_count, t.total_spent_cents, t.last_order_at FROM users u CROSS JOIN LATERAL (SELECT count(*) AS order_count, sum(o.total_cents) AS total_spent_cents, max(o.created_at) AS last_order_at FROM orders o WHERE o.user_id = u.id) t WHERE u.email = $1"]
+
+# A covering index turns the full aggregate into a merge join over an index-only scan of every
+# order up to the customer's id (all of it for user145007: -78%; -96% for user812, see above).
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (user_id) INCLUDE (total_cents, created_at)"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE orders"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT u.id, u.email, u.tier, t.order_count, t.total_spent_cents, t.last_order_at FROM users u JOIN (SELECT user_id, count(*) AS order_count, sum(total_cents) AS total_spent_cents, max(created_at) AS last_order_at FROM orders GROUP BY user_id) t ON t.user_id = u.id WHERE u.email = $1 AND set_config('enable_hashagg', 'off', true) IS NOT NULL"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_hashagg = off"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]

@@ -1,0 +1,132 @@
+id = "dev_011_load_test_rows_deleted_bloat"
+split = "dev"
+title = "Deleted load-test orders left the table six times its size, with live rows at the end"
+root_cause = "table_or_index_bloat"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+index_sql = []
+# Fault: a load test wrote 3.5M synthetic orders (5 copies of the real ones, ids from 10M up,
+# `"load_test": true` in metadata) into production. Real orders kept arriving after it
+# finished: 2,000 new ones (ids and order numbers continue after the newest real order,
+# timestamps one second apart after the newest real order) landed behind the load-test rows.
+# Then the load-test rows were deleted and the table was VACUUMed. The dead rows are gone, but
+# the newest live rows sit on the last pages, so VACUUM could not truncate the file: orders is
+# still ~103k pages (~83% free space) for 702k live rows, and every full scan reads all of them.
+# Unlike dev_002 (dead rows, nothing vacuumed yet), the evidence here is "already vacuumed,
+# n_dead_tup ~0, last_vacuum set, size unchanged": the table has to be rewritten
+# (VACUUM FULL / CLUSTER). 103k pages exceed shared_buffers (512 MB), which is what makes the
+# empty pages cost latency at all.
+data_sql = [
+  """INSERT INTO orders
+     SELECT id + 10000000 * k, 'LT-' || k || '-' || external_order_no, user_id, merchant_id, status,
+       channel, currency, total_cents, coupon_code, shipping_region,
+       metadata || '{"load_test": true}', created_at, updated_at
+     FROM orders CROSS JOIN generate_series(1, 5) AS k""",
+  """INSERT INTO orders (id, external_order_no, user_id, merchant_id, status, channel, currency,
+       total_cents, coupon_code, shipping_region, metadata, created_at, updated_at)
+     SELECT o.id + b.max_id, (o.external_order_no::bigint + b.max_id)::text, o.user_id,
+       o.merchant_id, 'pending', o.channel, o.currency, o.total_cents, o.coupon_code,
+       o.shipping_region, o.metadata,
+       b.max_ts + o.id * interval '1 second', b.max_ts + o.id * interval '1 second'
+     FROM orders o,
+       (SELECT max(id) AS max_id, max(created_at) AS max_ts FROM orders WHERE id < 10000000) b
+     WHERE o.id <= 2000""",
+  "DELETE FROM orders WHERE id >= 10000000",
+  "VACUUM orders",
+]
+# The fault must really be there: the heap is > 5x its live size after the VACUUM, the last
+# page holds live rows (why that VACUUM could not truncate), and the 3.5M dead rows are gone
+# (a few thousand remain: measured 3,080).
+assert_sql = [
+  "SELECT pg_relation_size('orders') / 8192 > 5 * 15000 AND (SELECT count(*) FROM orders) BETWEEN 600000 AND 800000",
+  "SELECT (max(ctid)::text::point)[0] >= pg_relation_size('orders') / 8192 - 1 FROM orders",
+  "SELECT n_dead_tup < 50000 AND last_vacuum IS NOT NULL FROM pg_stat_user_tables WHERE relid = 'orders'::regclass",
+]
+
+[[workload]]
+name = "dashboard_kpis"
+target = true
+sql = "SELECT count(*) AS orders, sum(total_cents) AS gmv_cents, count(*) FILTER (WHERE coupon_code IS NOT NULL) AS coupon_orders FROM orders"
+repeat = 15
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+min_reduction_pct = 70
+# Only maintenance is graded. The setup VACUUM set the visibility map, so an index-only scan on
+# a covering index could skip the bloated heap: that routes around 800 MB of empty pages instead
+# of returning them (every other full scan of orders stays as slow).
+allowed_fix_types = ["maintenance"]
+
+# Rewrite the table: ~103k pages -> ~15.6k.
+[grading.reference_fix]
+fix_type = "maintenance"
+statements = ["VACUUM FULL orders"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["CLUSTER orders USING orders_pkey"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM (FULL, ANALYZE) orders"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM orders", "VACUUM FULL orders"]
+
+# Already done by the setup: running it again changes nothing (0%).
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM orders"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM (ANALYZE, FREEZE) orders"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX TABLE orders"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE orders"]
+
+# Work-arounds of other fix types: graded "fail" by allowed_fix_types.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (total_cents) INCLUDE (coupon_code)"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS orders, sum(total_cents) AS gmv_cents, count(*) FILTER (WHERE coupon_code IS NOT NULL) AS coupon_orders FROM orders WHERE set_config('enable_seqscan', 'off', true) IS NOT NULL"]

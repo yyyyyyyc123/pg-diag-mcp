@@ -611,3 +611,33 @@ def test_rows_metric_is_recorded_and_can_decide(runner: ScenarioRunner) -> None:
         (by_rows.baseline_rows - by_rows.post_fix_rows) / by_rows.baseline_rows * 100.0, 2
     )
     assert "rows reduced" in by_rows.reason
+
+
+@pytest.mark.parametrize(
+    "statements, rewritten",
+    [
+        (["VACUUM (FULL, ANALYZE) orders"], True),
+        (["VACUUM FULL orders", "ANALYZE orders"], True),
+        (["ANALYZE orders"], False),
+    ],
+)
+def test_post_analyze_import_keeps_pages_a_vacuum_just_wrote(
+    runner: ScenarioRunner, statements: list[str], rewritten: bool
+) -> None:
+    """dev_002's post-ANALYZE snapshot was taken in the fault state (orders ~93k pages). After
+    VACUUM FULL the import must not put that relpages back on the 15.6k-page table: a real
+    ANALYZE would read the current size. Without a VACUUM the snapshot's value is right."""
+    from pg_diag_mcp.bench.grader import _apply_maintenance_fix
+
+    scenario = _scenario("dev_002_orders_failed_import_bloat")
+    with runner.prepared_clone(scenario, prefix="relpages") as clone:
+        _apply_maintenance_fix(clone, scenario, statements)
+        with psycopg.connect(clone.admin_dsn, autocommit=True) as conn:
+            relpages, actual = conn.execute(
+                "SELECT relpages, pg_relation_size('orders') / 8192 FROM pg_class "
+                "WHERE oid = 'orders'::regclass"
+            ).fetchone()
+    if rewritten:
+        assert relpages == actual < 20_000
+    else:
+        assert relpages > 80_000

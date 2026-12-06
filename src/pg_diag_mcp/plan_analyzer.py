@@ -253,6 +253,9 @@ def summarize_explain_json(
         "total_plan_nodes": counter[0],
         "tree_truncated": counter[0] > len(compact_lines),
     }
-    if detail == "full" and doc.get("Settings"):
+    # EXPLAIN (SETTINGS) lists only planner settings that differ from the built-in defaults, so
+    # it is short; kept at every detail level (a database-level `enable_nestloop = off` must be
+    # visible without asking for detail="full").
+    if doc.get("Settings"):
         result["planner_settings"] = doc["Settings"]
     return result

@@ -649,8 +649,21 @@ def _apply_index_fix(clone: ClonedDatabase, scenario: Scenario, statements: list
 
 
 def _restore_post_analyze(
-    clone: ClonedDatabase, scenario: Scenario, targets: list[AnalyzeTarget]
+    clone: ClonedDatabase,
+    scenario: Scenario,
+    targets: list[AnalyzeTarget],
+    physically_refreshed: set[str] | None = None,
 ) -> list[str]:
+    """Import the precomputed post-ANALYZE stats in place of a sampling ANALYZE.
+
+    `physically_refreshed`: bare names of tables this submission already VACUUMed / CLUSTERed
+    (`{"*"}` = every table). The snapshot was taken in the scenario's fault state, so its
+    `relpages` / `relallvisible` / `relallfrozen` describe the heap *before* the fix — after
+    `VACUUM FULL` they would put a 103k-page `relpages` back on a 15.6k-page table. A real
+    ANALYZE reads the current size and visibility map, which the VACUUM just wrote to pg_class,
+    so for these tables the physical fields are kept from pg_class; `reltuples` and column
+    statistics still come from the snapshot.
+    """
     path = scenario.grading.post_analyze_stats
     if path is None or not path.is_file():
         raise UngradableError(
@@ -682,6 +695,24 @@ def _restore_post_analyze(
     # Index relation stats are not taken from the file: indexes present now keep what
     # CREATE INDEX / REINDEX / the scenario computed (restore preserves unlisted index stats).
     relations = [r for r in relations if r.get("relkind") != "i"]
+    refreshed = physically_refreshed or set()
+    if refreshed:
+        with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
+            kept: list[dict[str, Any]] = []
+            for r in relations:
+                if "*" in refreshed or r["relname"] in refreshed:
+                    cur.execute(
+                        "SELECT c.relpages, c.relallvisible, c.relallfrozen FROM pg_class c "
+                        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                        "WHERE n.nspname = %s AND c.relname = %s",
+                        (r["schemaname"], r["relname"]),
+                    )
+                    row = cur.fetchone()
+                    if row is not None:
+                        r = {**r, "relpages": int(row[0]), "relallvisible": int(row[1]),
+                             "relallfrozen": int(row[2])}
+                kept.append(r)
+            relations = kept
     if partial:
         with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
             for a in attributes:
@@ -733,13 +764,19 @@ def _apply_maintenance_fix(clone: ClonedDatabase, scenario: Scenario, statements
     _assert_user_relations(clone, [n for a in actions for n in a.relations])
     executed: list[str] = []
     analyzed: list[str] = []
+    # Tables whose pg_class size / visibility fields this submission has already refreshed.
+    refreshed: set[str] = set()
     for action in actions:
         if action.sql:
             with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
                 cur.execute(action.sql)
             executed.append(action.sql)
+            if action.kind == "vacuum":
+                refreshed |= {_bare_table_name(t) for t in action.relations} or {"*"}
+            elif action.kind == "cluster":
+                refreshed.add(_bare_table_name(action.relations[0]))
         if action.analyze_targets is not None:
-            analyzed += _restore_post_analyze(clone, scenario, action.analyze_targets)
+            analyzed += _restore_post_analyze(clone, scenario, action.analyze_targets, refreshed)
     return {"executed": executed, "post_analyze_stats_tables": analyzed}
 
 

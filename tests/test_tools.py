@@ -54,6 +54,8 @@ def test_db_overview_tool() -> None:
                 {"extname": "pg_stat_statements", "extversion": "1.11"},
                 {"extname": "hypopg", "extversion": "1.4.1"},
             ], None
+        if "FROM pg_settings" in query and "boot_val" in query:
+            return [{"name": "enable_nestloop", "setting": "off", "unit": None, "source": "database"}], None
         if "FROM pg_settings" in query:
             return [{"name": "autovacuum", "setting": "off", "unit": None}], None
         if "FROM pg_stat_database" in query:
@@ -99,6 +101,22 @@ def test_db_overview_tool() -> None:
     assert res["supports_generic_plan"] is True
     assert res["extensions"]["hypopg"]["installed"] is True
     assert res["top_tables"][0]["table"] == "orders"
+    # Non-default planner settings are listed in the default (summary) output with their
+    # source, so a database-level `enable_nestloop = off` is visible without detail="full".
+    assert res["non_default_planner_settings"] == {
+        "enable_nestloop": {"value": "off", "source": "database"}
+    }
+
+
+def test_explain_summary_keeps_planner_settings() -> None:
+    from pg_diag_mcp.plan_analyzer import summarize_explain_json
+
+    doc = {
+        "Plan": {"Node Type": "Seq Scan", "Relation Name": "t", "Total Cost": 1.0, "Plan Rows": 1},
+        "Settings": {"enable_nestloop": "off"},
+    }
+    out = summarize_explain_json([doc], mode="estimate", detail="summary")
+    assert out["planner_settings"] == {"enable_nestloop": "off"}
 
 
 def test_find_slow_queries_degradation_order_and_pagination() -> None:
@@ -526,3 +544,12 @@ def test_profile_e_explain_uses_the_same_ast_guard_as_plain_queries() -> None:
     for q in rejected:
         with pytest.raises(DiagnosticToolError):
             _ensure_baseline_read_only(q)
+
+
+def test_setting_display_never_glues_value_to_block_unit() -> None:
+    from pg_diag_mcp.tools.overview import _setting_display
+
+    assert _setting_display({"setting": "196608", "unit": "8kB", "display": "1536MB"}) == "1536MB"
+    # Without PostgreSQL's rendering, a block unit must not be read as "1966088kB".
+    assert _setting_display({"setting": "196608", "unit": "8kB"}) == "196608 x 8kB"
+    assert _setting_display({"setting": "16384", "unit": "kB"}) == "16384kB"

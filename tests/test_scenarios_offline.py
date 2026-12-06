@@ -262,6 +262,21 @@ def test_submission_only_classes_are_not_scenario_targets() -> None:
     assert not targets & {"other", "sort_or_memory_spill"}
 
 
+def test_dev_split_covers_every_target_class_twice() -> None:
+    """DESIGN.md 4.1: the dev set is six target classes x 2 scenarios."""
+    from collections import Counter
+
+    counts = Counter(s.root_cause.value for s in discover_scenarios() if s.split == "dev")
+    assert counts == {
+        "missing_or_suboptimal_index": 2,
+        "non_sargable_predicate": 2,
+        "stale_or_missing_statistics": 2,
+        "table_or_index_bloat": 2,
+        "suboptimal_join_or_subquery": 2,
+        "configuration_bottleneck": 2,
+    }
+
+
 def test_plan_rows_counts_every_node_times_loops_including_removed_rows() -> None:
     from pg_diag_mcp.bench.grader import _plan_rows
 

@@ -85,6 +85,8 @@ def _rich_mock_handler(
             {"extname": "pg_stat_statements", "extversion": "1.12"},
             {"extname": "pgstattuple", "extversion": "1.5"},
         ], None
+    if "FROM pg_settings" in query and "boot_val" in query:
+        return [{"name": "enable_nestloop", "setting": "off", "unit": None, "source": "database"}], None
     if "FROM pg_settings" in query:
         return [{"name": "autovacuum", "setting": "off", "unit": None}], None
     if "FROM pg_stat_database" in query:

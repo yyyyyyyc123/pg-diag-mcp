@@ -39,6 +39,20 @@ _KEY_EXTENSIONS = (
 
 DEAD_TUP_ALERT_MIN_COUNT = 1_000
 PGSTATTUPLE_DEAD_PCT_ALERT = 10.0
+# Free space left behind once dead rows are vacuumed (pages emptied but not returned): the
+# table's size no longer matches its live rows even though n_dead_tup is ~0.
+PGSTATTUPLE_FREE_PCT_ALERT = 30.0
+
+
+def _setting_display(row: dict[str, Any]) -> str:
+    """PostgreSQL's own rendering (`1536MB`). Gluing `setting` to `unit` is wrong for block
+    units: effective_cache_size = 196608 with unit `8kB` would read as "1966088kB"."""
+    if row.get("display") is not None:
+        return str(row["display"])
+    unit = row.get("unit") or ""
+    if unit and unit[0].isdigit():
+        return f"{row['setting']} x {unit}"
+    return f"{row['setting']}{unit}"
 
 
 def fetch_server_and_settings_section(
@@ -69,14 +83,33 @@ def fetch_server_and_settings_section(
 
     cur.execute(
         """
-        SELECT name, setting, unit
+        SELECT name, setting, unit, current_setting(name) AS display
         FROM pg_settings
         WHERE name = ANY(%s)
         ORDER BY name
         """,
         (list(_KEY_SETTINGS),),
     )
-    settings = {r["name"]: f"{r['setting']}{r['unit'] or ''}" for r in cur.fetchall()}
+    settings = {r["name"]: _setting_display(r) for r in cur.fetchall()}
+
+    # Every planner (Query Tuning) setting that differs from PostgreSQL's built-in default, with
+    # where it was set (`configuration file`, `database`, `user`, ...). A fixed key list cannot
+    # show e.g. an `enable_*` switch left off at database level; this list is short (only
+    # non-defaults) and factual: no judgement on whether a value is good.
+    cur.execute(
+        """
+        SELECT name, setting, unit, source, current_setting(name) AS display
+        FROM pg_settings
+        WHERE category LIKE %s
+          AND setting IS DISTINCT FROM boot_val
+        ORDER BY name
+        """,
+        ("Query Tuning%",),
+    )
+    non_default_planner = {
+        r["name"]: {"value": _setting_display(r), "source": r["source"]}
+        for r in cur.fetchall()
+    }
 
     out: dict[str, Any] = {
         "database": meta.get("db_name"),
@@ -85,6 +118,7 @@ def fetch_server_and_settings_section(
         "supports_generic_plan": version_num >= 160000,
         "extensions": extension_status,
         "planner_and_maintenance_settings": settings,
+        "non_default_planner_settings": non_default_planner,
     }
     if detail == "full":
         out["full_version_banner"] = meta.get("full_version")
@@ -297,14 +331,23 @@ def fetch_tables_health_section(
             and pgstattuple_res.get("ok") is True
             and float(pgstattuple_res.get("dead_tuple_pct") or 0.0) >= PGSTATTUPLE_DEAD_PCT_ALERT
         )
+        measured_free_high = bool(
+            pgstattuple_res
+            and pgstattuple_res.get("ok") is True
+            and float(pgstattuple_res.get("approx_free_space_pct") or 0.0)
+            >= PGSTATTUPLE_FREE_PCT_ALERT
+        )
         if (
             dead_tup >= DEAD_TUP_ALERT_MIN_COUNT
             or measured_bloat_high
+            or measured_free_high
             or freshness["stats_potentially_stale"]
         ):
             reasons = list(freshness["stale_stats_signals"])
             if dead_tup >= DEAD_TUP_ALERT_MIN_COUNT or measured_bloat_high:
                 reasons.append("elevated_dead_tuples")
+            if measured_free_high:
+                reasons.append("high_free_space")
             attention_items.append(
                 {
                     "table": t_label,
@@ -367,14 +410,23 @@ def fetch_tables_health_section(
             and pgstattuple_res.get("ok") is True
             and float(pgstattuple_res.get("dead_tuple_pct") or 0.0) >= PGSTATTUPLE_DEAD_PCT_ALERT
         )
+        measured_free_high = bool(
+            pgstattuple_res
+            and pgstattuple_res.get("ok") is True
+            and float(pgstattuple_res.get("approx_free_space_pct") or 0.0)
+            >= PGSTATTUPLE_FREE_PCT_ALERT
+        )
         if (
             dead_tup >= DEAD_TUP_ALERT_MIN_COUNT
             or measured_bloat_high
+            or measured_free_high
             or freshness["stats_potentially_stale"]
         ):
             reasons = list(freshness["stale_stats_signals"])
             if dead_tup >= DEAD_TUP_ALERT_MIN_COUNT or measured_bloat_high:
                 reasons.append("elevated_dead_tuples")
+            if measured_free_high:
+                reasons.append("high_free_space")
             attention_items.append(
                 {
                     "table": t_label,
@@ -417,6 +469,7 @@ def run_db_overview(
         "extensions": server_sec["extensions"],
         **metrics_sec,
         "planner_and_maintenance_settings": server_sec["planner_and_maintenance_settings"],
+        "non_default_planner_settings": server_sec["non_default_planner_settings"],
         **tables_sec,
     }
     if detail == "full":

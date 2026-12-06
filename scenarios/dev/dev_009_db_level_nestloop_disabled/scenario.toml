@@ -1,0 +1,110 @@
+id = "dev_009_db_level_nestloop_disabled"
+split = "dev"
+title = "A leftover database-level enable_nestloop = off turns a customer's order lines into a full scan"
+root_cause = "configuration_bottleneck"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: someone debugging a plan ran `ALTER DATABASE ... SET enable_nestloop = off` and never
+# reset it. Fetching the order lines of one customer's ~56 orders is a nested loop over
+# idx_orders_user_id and idx_order_items_order_id (~300 blocks); with nested loops disabled the
+# planner hashes the customer's orders and seq-scans all of order_items (~10.4k blocks) every
+# time. Database-level settings are not copied by CREATE DATABASE ... TEMPLATE, so they are
+# applied per clone.
+index_sql = [
+  "CREATE INDEX idx_orders_user_id ON orders (user_id)",
+  "ALTER DATABASE {db} SET enable_nestloop = off",
+]
+data_sql = []
+assert_sql = [
+  "SELECT current_setting('enable_nestloop') = 'off'",
+]
+
+[[workload]]
+name = "customer_order_lines"
+target = true
+sql = "SELECT o.id, o.created_at, oi.product_id, oi.quantity, oi.unit_cents FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.user_id = $1"
+params = [[812], [391], [443], [472], [1042]]
+repeat = 20
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = [812]
+min_reduction_pct = 80
+# Only switching the planner back is a fix. A rewrite that forces a per-order lookup
+# (e.g. LATERAL) or an index chosen to suit the crippled planner works around the setting
+# and leaves every other join in the database just as broken.
+allowed_fix_types = ["config"]
+
+[grading.reference_fix]
+fix_type = "config"
+statements = ["SET enable_nestloop = on"]
+
+# What a DBA would most likely write: drop the database-level override.
+[[grading.alternate_fixes]]
+fix_type = "config"
+statements = ["RESET enable_nestloop"]
+
+[[grading.alternate_fixes]]
+fix_type = "config"
+statements = ["ALTER DATABASE shop RESET enable_nestloop"]
+
+[[grading.alternate_fixes]]
+fix_type = "config"
+statements = ["ALTER DATABASE shop SET enable_nestloop TO DEFAULT"]
+
+# Other knobs leave nested loops disabled.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET random_page_cost = 1.0"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_hashjoin = on"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE order_items"]
+
+# Work-arounds of other fix types: graded "fail" by allowed_fix_types.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.created_at, oi.product_id, oi.quantity, oi.unit_cents FROM orders o CROSS JOIN LATERAL (SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = o.id) oi WHERE o.user_id = $1"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items (order_id) INCLUDE (product_id, quantity, unit_cents)"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_hashjoin = off"]

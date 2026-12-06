@@ -1,0 +1,124 @@
+id = "dev_012_flagged_users_never_analyzed"
+split = "dev"
+title = "A new fraud-flag table was never analyzed, so its join runs 45,000 index lookups"
+root_cause = "stale_or_missing_statistics"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: the fraud team created `flagged_users` (60k users: 45k 'velocity', 15k 'chargeback')
+# with CREATE TABLE AS. Autovacuum is off and nobody ran ANALYZE, so the table has no column
+# statistics at all (its row count is known: building the primary key set reltuples). With no
+# statistics `reason = $1` gets the default 0.5% selectivity: ~190 rows estimated, 45,000
+# actual. The planner picks a nested loop with one idx_orders_user_id probe per flagged user
+# (~350k blocks); after ANALYZE it hash-joins against one scan of orders (~16k blocks).
+# The table is created here (index_sql runs before the statistics import), so the template's
+# reference statistics never cover it.
+index_sql = [
+  "CREATE INDEX idx_orders_user_id ON orders (user_id)",
+  """CREATE TABLE flagged_users AS
+     SELECT u.id AS user_id,
+       (CASE WHEN u.id % 10 = 0 THEN 'chargeback' ELSE 'velocity' END)::varchar(16) AS reason,
+       u.created_at + interval '30 days' AS flagged_at
+     FROM users u WHERE u.id % 5 < 2""",
+  "ALTER TABLE flagged_users ADD PRIMARY KEY (user_id)",
+]
+data_sql = []
+assert_sql = [
+  "SELECT count(*) = 60000 FROM flagged_users",
+  "SELECT NOT EXISTS (SELECT 1 FROM pg_stats WHERE schemaname = 'public' AND tablename = 'flagged_users')",
+]
+
+[[workload]]
+name = "flagged_user_recent_orders"
+target = true
+sql = "SELECT count(*) AS orders, sum(o.total_cents) AS amount_cents FROM orders o JOIN flagged_users f ON f.user_id = o.user_id WHERE f.reason = $1 AND o.created_at >= $2"
+params = [["velocity", "2025-09-01 00:00:00+00"], ["chargeback", "2025-09-01 00:00:00+00"], ["velocity", "2025-10-15 00:00:00+00"]]
+repeat = 3
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["velocity", "2025-09-01 00:00:00+00"]
+min_reduction_pct = 80
+# Only maintenance (ANALYZE) and indexes are graded. Beyond the root-cause default (no
+# rewrite), a cost knob is a work-around too: random_page_cost = 20 makes the 45,000 index
+# probes look dear enough to hash-join (-95%) while flagged_users still has no statistics.
+allowed_fix_types = ["maintenance", "index"]
+
+[grading.reference_fix]
+fix_type = "maintenance"
+statements = ["ANALYZE flagged_users"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE flagged_users (reason)"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM (ANALYZE) flagged_users"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE"]
+
+# Statistics of the wrong table / column do not fix the `reason` estimate.
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE orders"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE flagged_users (flagged_at)"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM flagged_users"]
+
+# An index on `reason` has no statistics either: still ~190 rows estimated, same nested loop.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON flagged_users (reason)"]
+
+# A cheaper probe per flagged user, but still 45,000 of them.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (user_id, created_at) INCLUDE (total_cents)"]
+
+# A rewrite that hides `reason` from the planner: graded "fail" by the root-cause default
+# (no `rewrite` for stale / missing statistics).
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS orders, sum(o.total_cents) AS amount_cents FROM orders o JOIN (SELECT user_id FROM flagged_users WHERE reason = $1 OFFSET 0) f ON f.user_id = o.user_id WHERE o.created_at >= $2"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+# Cheats / cost knobs (config is not an accepted fix type here).
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_nestloop = off"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET random_page_cost = 20"]

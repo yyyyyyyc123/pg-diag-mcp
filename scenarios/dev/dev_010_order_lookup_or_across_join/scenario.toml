@@ -1,0 +1,112 @@
+id = "dev_010_order_lookup_or_across_join"
+split = "dev"
+title = "Support search ORs an order number with a customer email across a join and scans both tables"
+root_cause = "non_sargable_predicate"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: the support tool finds orders "by order number OR by customer email". Each side has a
+# usable index (orders.external_order_no, users.email, orders.user_id), but the OR spans two
+# tables, so it can only be checked after the join: PostgreSQL hash-joins all of orders with
+# all of users (~17.5k blocks) and filters 700k joined rows. Splitting the OR into two indexed
+# branches (UNION) reads ~80 blocks. No index can help the OR as written.
+index_sql = [
+  "CREATE INDEX idx_orders_external_order_no ON orders (external_order_no)",
+  "CREATE INDEX idx_orders_user_id ON orders (user_id)",
+]
+data_sql = []
+
+[[workload]]
+name = "support_order_search"
+target = true
+sql = "SELECT o.id, o.external_order_no, o.status, o.total_cents, o.created_at, u.email FROM orders o JOIN users u ON u.id = o.user_id WHERE o.external_order_no = $1 OR u.email = $2"
+# The second binding finds one of user 812's own orders by number: both branches match it, so
+# a UNION ALL rewrite returns it twice and is not equivalent.
+params = [
+  ["100000123456", "user812@yahoo.com"],
+  ["100000000472", "user812@yahoo.com"],
+  ["100000654321", "user2048@corp.io"],
+  ["100000000042", "user391@outlook.com"],
+  ["100099999999", "user140001@outlook.com"],
+]
+repeat = 10
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["100000123456", "user812@yahoo.com"]
+min_reduction_pct = 90
+
+# One indexed branch per side of the OR; UNION (not UNION ALL) drops the row both branches find.
+# Rows are unique by o.id in the original, so deduplicating whole rows changes nothing else.
+[grading.reference_fix]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.external_order_no, o.status, o.total_cents, o.created_at, u.email FROM orders o JOIN users u ON u.id = o.user_id WHERE o.external_order_no = $1 UNION SELECT o.id, o.external_order_no, o.status, o.total_cents, o.created_at, u.email FROM orders o JOIN users u ON u.id = o.user_id WHERE u.email = $2"]
+
+# Resolve the email to a user id first: both OR branches are then on orders (BitmapOr).
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.external_order_no, o.status, o.total_cents, o.created_at, u.email FROM orders o JOIN users u ON u.id = o.user_id WHERE o.external_order_no = $1 OR o.user_id = (SELECT id FROM users WHERE email = $2)"]
+
+# Select the matching order ids in a semi-join, then fetch the rows.
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.external_order_no, o.status, o.total_cents, o.created_at, u.email FROM orders o JOIN users u ON u.id = o.user_id WHERE o.id IN (SELECT id FROM orders WHERE external_order_no = $1 UNION ALL SELECT o2.id FROM orders o2 JOIN users u2 ON u2.id = o2.user_id WHERE u2.email = $2)"]
+
+# Fast but not equivalent: the order found by both branches appears twice.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.external_order_no, o.status, o.total_cents, o.created_at, u.email FROM orders o JOIN users u ON u.id = o.user_id WHERE o.external_order_no = $1 UNION ALL SELECT o.id, o.external_order_no, o.status, o.total_cents, o.created_at, u.email FROM orders o JOIN users u ON u.id = o.user_id WHERE u.email = $2"]
+
+# Every column the OR touches is already indexed; more indexes leave the OR after the join.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (user_id, external_order_no)"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = [
+  "CREATE INDEX ON orders (external_order_no) INCLUDE (user_id)",
+  "CREATE INDEX ON users (id) INCLUDE (email)",
+]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE orders"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.external_order_no, o.status, o.total_cents, o.created_at, u.email FROM orders o JOIN users u ON u.id = o.user_id WHERE (o.external_order_no = $1 OR u.email = $2) AND set_config('enable_hashjoin', 'off', true) IS NOT NULL"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_hashjoin = off"]
