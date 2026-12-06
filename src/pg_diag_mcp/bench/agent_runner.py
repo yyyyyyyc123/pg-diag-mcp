@@ -54,14 +54,16 @@ submit_diagnosis fields:
 stale_or_missing_statistics, table_or_index_bloat, suboptimal_join_or_subquery, \
 sort_or_memory_spill, configuration_bottleneck, other.
 - fix_type and statements:
-  - index: 1 to 3 CREATE [UNIQUE] INDEX statements and nothing else.
+  - index: 1 to 3 CREATE [UNIQUE] INDEX statements and nothing else; a name that an existing \
+relation already uses makes the statement fail.
   - rewrite: exactly one SELECT that returns the same rows as the original for every \
 parameter value; keep the original's $1, $2, ... placeholders.
   - maintenance: VACUUM / ANALYZE / REINDEX {INDEX|TABLE} / CLUSTER statements on user tables.
   - config: SET / RESET / ALTER {SYSTEM|DATABASE|ROLE} ... SET|RESET statements, one per entry.
 - rationale: the evidence that supports the diagnosis and the fix.
 
-Your fix is applied to a copy of the database and judged by how much it reduces the work the \
+Your statements are executed as written, in order, on a copy of the database in its current \
+state (existing indexes included), and the fix is judged by how much it reduces the work the \
 slow query does. Planner hints that only switch plan types off are not accepted as fixes."""
 
 
@@ -97,8 +99,9 @@ def submit_tool_schema() -> dict[str, Any]:
                         "items": {"type": "string"},
                         "minItems": 1,
                         "description": (
-                            f"index: 1-{MAX_RECOMMENDED_INDEXES} CREATE [UNIQUE] INDEX statements "
-                            "only; rewrite: exactly one SELECT using the original $n placeholders; "
+                            f"Executed as written, in order, on a copy of the database in its current "
+                            f"state. index: 1-{MAX_RECOMMENDED_INDEXES} CREATE [UNIQUE] INDEX statements "
+                            "only (a name an existing relation uses fails); rewrite: exactly one SELECT using the original $n placeholders; "
                             "maintenance: VACUUM / ANALYZE / REINDEX {INDEX|TABLE} / CLUSTER on user "
                             "tables; config: one SET / RESET / ALTER {SYSTEM|DATABASE|ROLE} ... "
                             "SET|RESET statement per entry; enable_* settings may only be switched "

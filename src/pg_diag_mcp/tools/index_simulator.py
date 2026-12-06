@@ -28,6 +28,7 @@ from pg_diag_mcp.safety import (
     index_ddl_names,
     validate_index_ddl,
 )
+from pg_diag_mcp.tools.table_inspector import assess_stats_freshness
 
 MAX_CANDIDATE_INDEXES = MAX_RECOMMENDED_INDEXES  # 3 indexes max per task/call
 
@@ -55,14 +56,14 @@ def _run_cost_explain(
                 hint="PostgreSQL < 16 does not support EXPLAIN (GENERIC_PLAN).",
                 next_action="Pass concrete parameter values in `params=[...]` when calling simulate_indexes.",
             )
-        cur.execute(f"EXPLAIN (GENERIC_PLAN, COSTS, FORMAT JSON) {normalized_sql}")
+        cur.execute(f"EXPLAIN (GENERIC_PLAN, COSTS, SETTINGS, FORMAT JSON) {normalized_sql}")
         plan_mode = "generic"
     else:
         bound_sql, param_dict = bind_positional_params(normalized_sql, placeholders, params)
         if param_dict is not None:
-            cur.execute(f"EXPLAIN (COSTS, FORMAT JSON) {bound_sql}", param_dict)
+            cur.execute(f"EXPLAIN (COSTS, SETTINGS, FORMAT JSON) {bound_sql}", param_dict)
         else:
-            cur.execute(f"EXPLAIN (COSTS, FORMAT JSON) {bound_sql}")
+            cur.execute(f"EXPLAIN (COSTS, SETTINGS, FORMAT JSON) {bound_sql}")
         plan_mode = "estimate"
 
     row = cur.fetchone()
@@ -130,6 +131,54 @@ def _ensure_index_name_is_free(cur: Any, ddl: str) -> None:
     )
 
 
+def _referenced_table_stats(cur: Any, tables: Sequence[Any]) -> list[dict[str, Any]]:
+    """Statistics state of the query's tables, from the same signals inspect_table reports
+    (pg_stats presence, n_mod_since_analyze ratio; the pgstattuple divergence signal is not
+    measured here). Names that do not resolve to a table (CTEs, typos) are skipped."""
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for ref in tables:
+        cur.execute(
+            """
+            SELECT c.oid, n.nspname, c.relname, c.relpages, c.reltuples,
+                   COALESCE(s.n_live_tup, 0) AS n_live_tup,
+                   COALESCE(s.n_dead_tup, 0) AS n_dead_tup,
+                   COALESCE(s.n_mod_since_analyze, 0) AS n_mod_since_analyze,
+                   EXISTS (SELECT 1 FROM pg_stats ps
+                           WHERE ps.schemaname = n.nspname AND ps.tablename = c.relname) AS has_pg_stats
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+            WHERE c.oid = to_regclass(%s) AND c.relkind IN ('r', 'p', 'm')
+            """,
+            (ref.qualified_name,),
+        )
+        row = cur.fetchone()
+        if not row or int(row["oid"]) in seen:
+            continue
+        seen.add(int(row["oid"]))
+        freshness = assess_stats_freshness(
+            has_pg_stats=bool(row["has_pg_stats"]),
+            planner_relpages=int(row["relpages"] or 0),
+            planner_est_rows=int(row["reltuples"] or 0),
+            n_live_tup=int(row["n_live_tup"]),
+            n_dead_tup=int(row["n_dead_tup"]),
+            n_mod_since_analyze=int(row["n_mod_since_analyze"]),
+        )
+        out.append(
+            {
+                "table": f"{row['nspname']}.{row['relname']}",
+                "planner_est_rows": int(row["reltuples"] or 0),
+                "has_pg_stats": freshness["has_pg_stats"],
+                "n_mod_since_analyze": int(row["n_mod_since_analyze"]),
+                "mod_since_analyze_pct": freshness["mod_since_analyze_pct"],
+                "stats_potentially_stale": freshness["stats_potentially_stale"],
+                "stale_stats_signals": freshness["stale_stats_signals"],
+            }
+        )
+    return out
+
+
 def run_simulate_indexes(
     db: DatabaseManager,
     *,
@@ -176,6 +225,7 @@ def run_simulate_indexes(
 
         for ddl in index_ddls:
             _ensure_index_name_is_free(cur, ddl)
+        table_stats = _referenced_table_stats(cur, analyzed.referenced_tables)
         version_num = db.get_server_version_num(cur)
         cur.execute("SELECT hypopg_reset()")
         try:
@@ -270,6 +320,13 @@ def run_simulate_indexes(
             "chosen_index_bytes": chosen_index_bytes,
         },
         "candidate_indexes": created_hypo,
+        # What the cost numbers rest on (facts only, identical in Profiles A-D): planner cost
+        # estimates, computed with the planner settings and table statistics listed here.
+        "estimate_basis": {
+            "planner_cost_estimate_only": True,
+            "planner_settings": before_plan.get("planner_settings", {}),
+            "referenced_tables": table_stats,
+        },
         "before_plan": {
             "root_node_type": before_plan["summary_metrics"]["root_node_type"],
             "used_indexes": before_plan["used_indexes"],

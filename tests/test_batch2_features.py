@@ -79,6 +79,10 @@ def _rich_mock_handler(
 ) -> tuple[list[dict[str, Any]], list[FakeColumn] | None]:
     if "current_database() AS db_name" in query:
         return [{"db_name": "bench_trial", "full_version": "PostgreSQL 18.7"}], None
+    if "AS has_pg_stats" in query and "to_regclass" in query:  # simulate_indexes estimate_basis
+        return [{"oid": 16384, "nspname": "public", "relname": "orders", "relpages": 1200,
+                 "reltuples": 100_000, "n_live_tup": 100_000, "n_dead_tup": 0,
+                 "n_mod_since_analyze": 0, "has_pg_stats": True}], None
     if "FROM pg_extension" in query:
         return [
             {"extname": "hypopg", "extversion": "1.4.3"},

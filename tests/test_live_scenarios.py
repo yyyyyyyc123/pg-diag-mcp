@@ -756,3 +756,58 @@ def test_simulate_indexes_rejects_a_name_that_is_already_taken(runner: ScenarioR
                 assert res.get("ok", True) is not False, res
         finally:
             svc.close()
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "ddl", "expect"),
+    [
+        ("dev_012_flagged_users_never_analyzed", "CREATE INDEX ON flagged_users (reason, user_id)",
+         {"public.flagged_users": ["missing_pg_stats", "high_mod_since_analyze_ratio"]}),
+        ("dev_003_orders_status_stale_stats", "CREATE INDEX ON orders (status)",
+         {"public.orders": ["high_mod_since_analyze_ratio"]}),
+        ("dev_001_orders_by_user_missing_index", "CREATE INDEX ON orders (user_id)", {"public.orders": []}),
+    ],
+)
+def test_simulate_indexes_reports_its_estimate_basis_identically_in_a_and_b(
+    runner: ScenarioRunner, scenario_id: str, ddl: str, expect: dict[str, list[str]]
+) -> None:
+    """Facts only (planner settings, statistics state of the query's tables), the same in every
+    profile that has the tool: Profile B strips guidance from errors, never facts from results."""
+    from pg_diag_mcp.config import ServerConfig
+    from pg_diag_mcp.server import DiagnosticService
+
+    scenario = _scenario(scenario_id)
+    outs = {}
+    with runner.prepared_clone(scenario, prefix="basis") as clone:
+        for profile in ("A", "B"):
+            svc = DiagnosticService(ServerConfig(dsn=clone.readonly_dsn, ablation_profile=profile))
+            try:
+                outs[profile] = svc.simulate_indexes(
+                    sql=scenario.target.sql, index_ddls=[ddl], params=list(scenario.grading.target_params)
+                )
+            finally:
+                svc.close()
+    assert outs["A"] == outs["B"]
+    basis = outs["A"]["estimate_basis"]
+    assert basis["planner_cost_estimate_only"] is True and "random_page_cost" in basis["planner_settings"]
+    signals = {t["table"]: t["stale_stats_signals"] for t in basis["referenced_tables"]}
+    for table, expected in expect.items():
+        assert signals[table] == expected, signals
+
+
+def test_simulate_indexes_estimate_basis_shows_a_database_level_cost_setting(runner: ScenarioRunner) -> None:
+    from pg_diag_mcp.config import ServerConfig
+    from pg_diag_mcp.server import DiagnosticService
+
+    scenario = _scenario("dev_005_bad_random_page_cost")
+    with runner.prepared_clone(scenario, prefix="basis") as clone:
+        svc = DiagnosticService(ServerConfig(dsn=clone.readonly_dsn, ablation_profile="A"))
+        try:
+            out = svc.simulate_indexes(
+                sql=scenario.target.sql,
+                index_ddls=["CREATE INDEX ON order_items (order_id) INCLUDE (product_id, quantity)"],
+                params=list(scenario.grading.target_params),
+            )
+        finally:
+            svc.close()
+    assert out["estimate_basis"]["planner_settings"]["random_page_cost"] == "40"

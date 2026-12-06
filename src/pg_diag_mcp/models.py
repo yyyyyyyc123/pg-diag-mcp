@@ -51,7 +51,9 @@ class DiagnosisSubmission(BaseModel):
         ...,
         min_length=1,
         description=(
-            "Executable SQL fix statements: 1–3 CREATE [UNIQUE] INDEX DDLs for 'index' (only "
+            "Executable SQL fix statements, run as written and in order on a copy of the database "
+            "in its current state: 1–3 CREATE [UNIQUE] INDEX DDLs for 'index' (a name an "
+            "existing relation uses fails; only "
             "CREATE INDEX statements: an ANALYZE or any other statement makes the submission "
             "invalid), the single "
             "rewritten SELECT query for 'rewrite', VACUUM / ANALYZE / REINDEX {INDEX|TABLE} / "
