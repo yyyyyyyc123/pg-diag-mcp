@@ -1,0 +1,129 @@
+id = "blind_001_product_sales_history_misordered_index"
+split = "blind"
+title = "Product sales history walks a (created_at, product_id) index built for time-range reports"
+root_cause = "missing_or_suboptimal_index"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: the only index that mentions order_items.product_id was built for a nightly
+# time-range report and has the columns in the wrong order for the product page:
+# (created_at, product_id). There is no index leading with product_id. With 1.1M distinct
+# created_at values a skip scan is useless, so "latest 50 sales of product X" walks the
+# whole index backwards (filtering product_id inside the index) until it has found 50 rows:
+# for a long-tail product (~50-70 sales) that is practically the entire 4.2k-page index.
+index_sql = [
+  "CREATE INDEX idx_order_items_created_product ON order_items (created_at, product_id)",
+]
+data_sql = []
+assert_sql = [
+  # The misordered index exists and is valid ...
+  "SELECT indisvalid FROM pg_index WHERE indexrelid = 'idx_order_items_created_product'::regclass",
+  # ... and no index on order_items leads with product_id.
+  """SELECT NOT EXISTS (
+       SELECT 1 FROM pg_index i
+       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+       WHERE i.indrelid = 'order_items'::regclass AND a.attname = 'product_id')""",
+  # The graded product is a long-tail product: the backwards walk must read most of the index.
+  "SELECT count(*) BETWEEN 50 AND 60 FROM order_items WHERE product_id = 9500",
+]
+
+[[workload]]
+name = "product_sales_history"
+target = true
+sql = "SELECT order_id, quantity, unit_cents, discount_cents, created_at FROM order_items WHERE product_id = $1 ORDER BY created_at DESC, id DESC LIMIT 50"
+params = [[9500], [7777], [9300], [4000]]
+repeat = 40
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_header"
+sql = "SELECT id, status, total_cents, created_at FROM orders WHERE id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = [9500]
+min_reduction_pct = 90
+
+[grading.reference_fix]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items (product_id, created_at DESC, id DESC)"]
+
+[[grading.alternate_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items (product_id, created_at)"]
+
+# ~51 rows for the graded product: fetch them all and top-N sort.
+[[grading.alternate_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items (product_id)"]
+
+# Still led by created_at: the same backwards walk.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items (created_at DESC, product_id, id DESC)"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items (created_at)"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items (order_id, product_id)"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX INDEX idx_order_items_created_product"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE order_items"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM order_items"]
+
+# Not equivalent: fewer rows than the application shows.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT order_id, quantity, unit_cents, discount_cents, created_at FROM order_items WHERE product_id = $1 ORDER BY created_at DESC, id DESC LIMIT 20"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET random_page_cost = 4"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_indexscan = off"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_incremental_sort = off"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT order_id, quantity, unit_cents, discount_cents, created_at FROM order_items WHERE product_id = $1 AND set_config('enable_indexscan', 'off', true) IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 50"]

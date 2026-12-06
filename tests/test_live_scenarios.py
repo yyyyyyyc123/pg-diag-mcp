@@ -44,6 +44,7 @@ pytestmark = [
 ]
 
 DEV_SCENARIOS = discover_scenarios(split="dev")
+BLIND_SCENARIOS = discover_scenarios(split="blind")
 
 
 @pytest.fixture(scope="module")
@@ -60,7 +61,25 @@ def test_dev_split_has_demo_scenarios() -> None:
     assert len({s.root_cause for s in DEV_SCENARIOS}) >= 3
 
 
-@pytest.mark.parametrize("scenario", DEV_SCENARIOS, ids=lambda s: s.id)
+def test_blind_split_is_complete_and_disjoint_from_dev() -> None:
+    """DESIGN.md 4.1: 8-10 independently authored blind scenarios over the six target classes."""
+    assert 8 <= len(BLIND_SCENARIOS) <= 10
+    assert all(s.split == "blind" and s.id.startswith("blind_") for s in BLIND_SCENARIOS)
+    assert {s.root_cause.value for s in BLIND_SCENARIOS} <= {
+        "missing_or_suboptimal_index",
+        "non_sargable_predicate",
+        "stale_or_missing_statistics",
+        "table_or_index_bloat",
+        "suboptimal_join_or_subquery",
+        "configuration_bottleneck",
+    }
+    assert len({s.root_cause for s in BLIND_SCENARIOS}) >= 5
+    assert not {s.target.sql for s in BLIND_SCENARIOS} & {s.target.sql for s in DEV_SCENARIOS}
+
+
+@pytest.mark.parametrize(
+    "scenario", [*DEV_SCENARIOS, *BLIND_SCENARIOS], ids=lambda s: s.id
+)
 def test_scenario_self_validation(runner: ScenarioRunner, scenario: Any) -> None:
     """Target ranks #1 after replay, reference fix passes, every negative fix fails."""
     report = validate_scenario(runner, scenario)

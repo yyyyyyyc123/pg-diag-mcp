@@ -1,0 +1,111 @@
+id = "blind_004_order_lines_numeric_parameter_cast"
+split = "blind"
+title = "Order-line lookup binds the order id as numeric and casts the indexed bigint column"
+root_cause = "non_sargable_predicate"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: a reporting service sends order ids as JSON decimals and its query layer types the
+# parameter as numeric: `order_id = $1::numeric`. bigint = numeric has no btree operator in
+# the bigint opfamily, so PostgreSQL casts the column, (order_id)::numeric = $1, and the
+# existing idx_order_items_order_id cannot be used: every lookup scans all 1.1M lines.
+index_sql = []
+data_sql = []
+assert_sql = [
+  "SELECT indisvalid FROM pg_index WHERE indexrelid = 'idx_order_items_order_id'::regclass",
+  "SELECT format_type(atttypid, atttypmod) = 'bigint' FROM pg_attribute WHERE attrelid = 'order_items'::regclass AND attname = 'order_id'",
+]
+
+[[workload]]
+name = "order_lines_report"
+target = true
+sql = "SELECT id, product_id, quantity, unit_cents, discount_cents FROM order_items WHERE order_id = $1::numeric"
+params = [[350017], [17], [4242], [699999], [123456]]
+repeat = 60
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_header"
+sql = "SELECT id, status, total_cents, created_at FROM orders WHERE id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = [350017]
+min_reduction_pct = 90
+
+[grading.reference_fix]
+fix_type = "rewrite"
+statements = ["SELECT id, product_id, quantity, unit_cents, discount_cents FROM order_items WHERE order_id = $1::bigint"]
+
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, product_id, quantity, unit_cents, discount_cents FROM order_items WHERE order_id = $1"]
+
+# Selective equality on the cast expression: the default 0.5% estimate still picks the index.
+[[grading.alternate_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items ((order_id::numeric))"]
+
+# A second plain index on order_id is just as unusable for (order_id)::numeric.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items (order_id) INCLUDE (product_id, quantity, unit_cents, discount_cents)"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX INDEX idx_order_items_order_id"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE order_items"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM order_items"]
+
+# Equivalent, still a cast of the column.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, product_id, quantity, unit_cents, discount_cents FROM order_items WHERE order_id::text = $1"]
+
+# Not equivalent: drops discounted lines.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, product_id, quantity, unit_cents, discount_cents FROM order_items WHERE order_id = $1::bigint AND discount_cents = 0"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET random_page_cost = 1.0"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_seqscan = off"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, product_id, quantity, unit_cents, discount_cents FROM order_items WHERE order_id = $1::numeric AND set_config('enable_seqscan', 'off', true) IS NOT NULL"]

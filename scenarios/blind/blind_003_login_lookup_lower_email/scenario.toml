@@ -1,0 +1,123 @@
+id = "blind_003_login_lookup_lower_email"
+split = "blind"
+title = "Case-insensitive login lookup wraps the indexed email column in lower()"
+root_cause = "non_sargable_predicate"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: the login / password-reset endpoint matches e-mails case-insensitively with
+# lower(email) = lower($1). users.email has a unique btree index, but on the raw column, so
+# every login evaluates lower() on all 150k users (sequential scan). E-mails are stored
+# lower-case (enforced at sign-up), so comparing the raw column with lower($1) is equivalent.
+index_sql = []
+data_sql = []
+assert_sql = [
+  "SELECT indisvalid AND indisunique FROM pg_index WHERE indexrelid = 'idx_users_email'::regclass",
+  # Stored e-mails are all lower-case: `email = lower($1)` is result-equivalent.
+  "SELECT NOT EXISTS (SELECT 1 FROM users WHERE email <> lower(email))",
+  # No expression index on lower(email) exists yet.
+  "SELECT NOT EXISTS (SELECT 1 FROM pg_index WHERE indrelid = 'users'::regclass AND indexprs IS NOT NULL)",
+]
+
+[[workload]]
+name = "login_lookup"
+target = true
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE lower(email) = lower($1)"
+params = [
+  ["User12345@Gmail.com"],
+  ["user777@YAHOO.com"],
+  ["USER140001@OUTLOOK.COM"],
+  ["user88003@corp.io"],
+  ["nobody@example.com"],
+]
+repeat = 120
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["User12345@Gmail.com"]
+min_reduction_pct = 90
+
+# The expression index is the general fix: it keeps the case-insensitive semantics without
+# relying on every stored e-mail being lower-case (which restricted tool profiles cannot
+# verify with a full-table scan). Selective equality on the expression: the default 0.5%
+# estimate (no expression statistics without ANALYZE) still picks the index.
+[grading.reference_fix]
+fix_type = "index"
+statements = ["CREATE INDEX ON users (lower(email))"]
+
+# Equivalent only because e-mails are stored lower-case (see assert_sql).
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, tier, country_code, is_active FROM users WHERE email = lower($1)"]
+
+[[grading.alternate_fixes]]
+fix_type = "index"
+statements = ["CREATE UNIQUE INDEX ON users (lower(email))"]
+
+# Not equivalent: case-sensitive, misses mixed-case logins.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, tier, country_code, is_active FROM users WHERE email = $1"]
+
+# Equivalent here, but ILIKE on the raw column is just as unindexable.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, tier, country_code, is_active FROM users WHERE email ILIKE $1"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON users (email varchar_pattern_ops)"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON users (upper(email))"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX INDEX idx_users_email"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE users"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM users"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_seqscan = off"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, tier, country_code, is_active FROM users WHERE lower(email) = lower($1) AND set_config('enable_seqscan', 'off', true) IS NOT NULL"]

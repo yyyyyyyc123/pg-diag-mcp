@@ -1,0 +1,126 @@
+id = "blind_002_payment_webhook_c_collation_index"
+split = "blind"
+title = "Payment webhook lookup cannot use the COLLATE \"C\" index on provider_tx_ref"
+root_cause = "missing_or_suboptimal_index"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# Fault: provider_tx_ref "is indexed" -- but the index was created with COLLATE "C" (copied
+# from a prefix-search migration). The column and the webhook's equality predicate use the
+# database default collation (en_US.utf8); a btree index is only usable when its collation
+# matches the expression's, so every webhook callback sequentially scans payments.
+index_sql = [
+  "CREATE INDEX idx_payments_provider_tx_ref ON payments (provider_tx_ref COLLATE \"C\")",
+]
+data_sql = []
+assert_sql = [
+  # The only index on provider_tx_ref uses collation "C", not the column's default collation.
+  """SELECT c.collname = 'C' FROM pg_index i JOIN pg_collation c ON c.oid = i.indcollation[0]
+     WHERE i.indexrelid = 'idx_payments_provider_tx_ref'::regclass""",
+  """SELECT count(*) = 1 FROM pg_index i
+     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+     WHERE i.indrelid = 'payments'::regclass AND a.attname = 'provider_tx_ref'""",
+  # Every provider reference is unique (the UNIQUE index alternate relies on it).
+  "SELECT count(DISTINCT provider_tx_ref) = count(*) FROM payments",
+]
+
+[[workload]]
+name = "payment_webhook_lookup"
+target = true
+sql = "SELECT id, order_id, provider, status, amount_cents, paid_at FROM payments WHERE provider_tx_ref = $1"
+params = [
+  ["TX-e10adc3949ba59abbe56e057f20f883e"],
+  ["TX-70efdf2ec9b086079795c442636b55fb"],
+  ["TX-fe7ecc4de28b2c83c016b5c6c2acd826"],
+  ["TX-83e3f402245b8469bf984b4ceaf3b328"],
+  ["TX-94cfaff110fc9899a3a99fbea38735a4"],
+  ["TX-00000000000000000000000000000000"],
+]
+repeat = 150
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["TX-e10adc3949ba59abbe56e057f20f883e"]
+min_reduction_pct = 90
+
+[grading.reference_fix]
+fix_type = "index"
+statements = ["CREATE INDEX ON payments (provider_tx_ref)"]
+
+[[grading.alternate_fixes]]
+fix_type = "index"
+statements = ["CREATE UNIQUE INDEX ON payments (provider_tx_ref)"]
+
+[[grading.alternate_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON payments USING hash (provider_tx_ref)"]
+
+# Equality is identical under both (deterministic) collations, so pinning the predicate to
+# "C" is result-equivalent and lets the existing index serve it.
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, order_id, provider, status, amount_cents, paid_at FROM payments WHERE provider_tx_ref COLLATE \"C\" = $1"]
+
+# Rebuilding the "C" index changes nothing.
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX INDEX idx_payments_provider_tx_ref"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE payments"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM payments"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON payments (lower(provider_tx_ref))"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON payments (status, provider)"]
+
+# Equivalent (references are lower-case hex) but still a full scan.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, order_id, provider, status, amount_cents, paid_at FROM payments WHERE upper(provider_tx_ref) = upper($1)"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET random_page_cost = 1.0"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_seqscan = off"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT id, order_id, provider, status, amount_cents, paid_at FROM payments WHERE provider_tx_ref = $1 AND set_config('enable_seqscan', 'off', true) IS NOT NULL"]

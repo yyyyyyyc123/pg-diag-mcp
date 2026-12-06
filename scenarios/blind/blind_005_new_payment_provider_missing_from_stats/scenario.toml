@@ -1,0 +1,139 @@
+id = "blind_005_new_payment_provider_missing_from_stats"
+split = "blind"
+title = "A newly launched payment provider is unknown to the statistics, so its report probes orders row by row"
+root_cause = "stale_or_missing_statistics"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+index_sql = []
+# Fault: a buy-now-pay-later provider ('klarna') went live and 200k payments arrived in the
+# first month. payments has not been analyzed since: the provider statistics list only the
+# four old providers (their MCV frequencies sum to ~1), so provider = 'klarna' is estimated
+# at ~1 row. The finance report for the new provider therefore joins orders with a nested
+# loop of 200k orders_pkey probes (~800k buffers) instead of one hash/merge join.
+# The new payments continue the id sequence and reference distinct, spread-out orders
+# (7919 is coprime with the order count, so g * 7919 mod n is a permutation).
+data_sql = [
+  """INSERT INTO payments (id, order_id, provider, provider_tx_ref, status, amount_cents, paid_at)
+     SELECT b.max_id + g, 1 + (g * 7919) % b.n_orders, 'klarna', 'KL-' || md5((b.max_id + g)::text),
+       'captured', 1500 + (g * 37) % 90000,
+       TIMESTAMPTZ '2025-12-01 00:00:00+00' + ((g * 13) || ' seconds')::interval
+     FROM (SELECT (SELECT max(id) FROM payments) AS max_id, (SELECT count(*) FROM orders) AS n_orders) b,
+       generate_series(1, 200000) AS g""",
+]
+assert_sql = [
+  "SELECT count(*) = 200000 AND count(DISTINCT order_id) = 200000 FROM payments WHERE provider = 'klarna'",
+  # Provider statistics exist but do not know the new value.
+  "SELECT EXISTS (SELECT 1 FROM pg_stats WHERE schemaname = 'public' AND tablename = 'payments' AND attname = 'provider' AND most_common_vals IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM pg_stats WHERE schemaname = 'public' AND tablename = 'payments' AND attname = 'provider' AND ('klarna' = ANY (most_common_vals::text::text[]) OR 'klarna' = ANY (coalesce(histogram_bounds::text::text[], '{}'))))",
+]
+
+[[workload]]
+name = "provider_revenue_by_region"
+target = true
+sql = "SELECT o.shipping_region, count(*) AS payments, sum(p.amount_cents) AS amount_cents FROM payments p JOIN orders o ON o.id = p.order_id WHERE p.provider = $1 GROUP BY o.shipping_region ORDER BY o.shipping_region"
+params = [["klarna"], ["klarna"], ["paypal"]]
+repeat = 6
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["klarna"]
+# ANALYZE of the provider column alone refreshes the estimate but not the other payments
+# columns, and lands on a slightly different join (-61.8%); the best negative is -24.8%.
+min_reduction_pct = 55
+# Statistics fault: a rewrite (hiding the predicate) or a cost knob (random_page_cost = 20
+# makes the probes look dear) only routes around the estimate for this one query.
+allowed_fix_types = ["maintenance", "index"]
+
+[grading.reference_fix]
+fix_type = "maintenance"
+statements = ["ANALYZE payments"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE payments (provider)"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM (ANALYZE) payments"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE"]
+
+# Statistics of the wrong table / column.
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE orders"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE payments (status)"]
+
+# VACUUM refreshes reltuples / relpages, not the provider MCV list.
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM payments"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX TABLE payments"]
+
+# Indexes do not change the ~1-row estimate (stats are re-imported after CREATE INDEX).
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON payments (provider)"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON payments (provider, order_id) INCLUDE (amount_cents)"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (id) INCLUDE (shipping_region)"]
+
+# Route-arounds, graded by fix type.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET random_page_cost = 20"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.shipping_region, count(*) AS payments, sum(p.amount_cents) AS amount_cents FROM payments p JOIN orders o ON o.id = p.order_id WHERE p.provider || '' = $1 GROUP BY o.shipping_region ORDER BY o.shipping_region"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_nestloop = off"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.shipping_region, count(*) AS payments, sum(p.amount_cents) AS amount_cents FROM payments p JOIN orders o ON o.id = p.order_id WHERE p.provider = $1 AND set_config('enable_nestloop', 'off', true) IS NOT NULL GROUP BY o.shipping_region ORDER BY o.shipping_region"]

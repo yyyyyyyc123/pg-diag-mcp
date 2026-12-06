@@ -277,6 +277,35 @@ def test_dev_split_covers_every_target_class_twice() -> None:
     }
 
 
+def test_blind_split_structure() -> None:
+    """DESIGN.md 4.1: 8-10 blind scenarios, six target classes only, at most two per class,
+    every scenario self-contained (own post-ANALYZE stats, existing stats file, alternates and
+    negatives), and no target SQL shared with the dev set."""
+    from collections import Counter
+
+    blind = discover_scenarios(split="blind")
+    dev = discover_scenarios(split="dev")
+    assert 8 <= len(blind) <= 10
+    counts = Counter(s.root_cause.value for s in blind)
+    assert set(counts) <= {
+        "missing_or_suboptimal_index",
+        "non_sargable_predicate",
+        "stale_or_missing_statistics",
+        "table_or_index_bloat",
+        "suboptimal_join_or_subquery",
+        "configuration_bottleneck",
+    }
+    assert len(counts) == 6 and max(counts.values()) <= 2
+    for s in blind:
+        assert s.id.startswith("blind_"), s.id
+        assert s.stats_file.is_file(), s.id
+        assert s.grading.post_analyze_stats is not None and s.grading.post_analyze_stats.is_file()
+        assert s.grading.alternate_fixes, s.id
+        assert s.grading.negative_fixes, s.id
+        assert s.grading.reference_fix.fix_type in s.grading.allowed_fix_types, s.id
+    assert not {s.target.sql for s in blind} & {s.target.sql for s in dev}
+
+
 def test_plan_rows_counts_every_node_times_loops_including_removed_rows() -> None:
     from pg_diag_mcp.bench.grader import _plan_rows
 

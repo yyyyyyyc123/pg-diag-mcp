@@ -1,0 +1,154 @@
+id = "blind_006_payments_paid_at_index_bloat"
+split = "blind"
+title = "A provider re-sync left the payments paid_at index 14x its size"
+root_cause = "table_or_index_bloat"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+index_sql = [
+  "CREATE INDEX idx_payments_paid_at ON payments (paid_at)",
+]
+# Fault: a payment-provider re-sync staged 2.7M shadow rows in payments (paid_at spread over
+# the whole history, interleaved with the real rows), then a cleanup deleted them and a
+# VACUUM ran. The heap is fine again -- the shadow rows were appended at its tail, so VACUUM
+# truncated it back to ~4.3k pages and set the visibility map -- but B-tree leaf pages are
+# never merged: idx_payments_paid_at keeps ~11k mostly-empty leaf pages (774 when fresh).
+# The yearly payments KPI, normally an index-only scan of ~500 pages, is now costed above
+# a sequential scan of the heap, so it reads all ~4.3k heap pages instead.
+# Only REINDEX (or another full rebuild of the index) gives the space back.
+data_sql = [
+  """INSERT INTO payments (id, order_id, provider, provider_tx_ref, status, amount_cents, paid_at)
+     SELECT b.max_id + g, 1 + g % b.n_orders, 'stripe', 'SYNC-' || g, 'captured', 1000,
+       TIMESTAMPTZ '2024-06-01 00:05:00+00' + (((g * 53) % 47304000) || ' seconds')::interval
+     FROM (SELECT (SELECT max(id) FROM payments) AS max_id, (SELECT count(*) FROM orders) AS n_orders) b,
+       generate_series(1, 2700000) AS g""",
+  "DELETE FROM payments WHERE provider_tx_ref LIKE 'SYNC-%'",
+  # Flush the DELETE's pending pgstat counters BEFORE the VACUUM: otherwise they may be
+  # flushed after VACUUM's report and n_dead_tup shows 2.7M dead tuples nondeterministically.
+  # pg_stat_force_next_flush() flushes at the end of the next transaction (the SELECT 1).
+  "SELECT pg_stat_force_next_flush()",
+  "SELECT 1",
+  "VACUUM payments",
+]
+assert_sql = [
+  "SELECT count(*) = 300000 FROM payments",
+  # Heap back to its normal size, the paid_at index still bloated (> 10x a fresh build).
+  "SELECT pg_relation_size('payments') / 8192 < 4400",
+  "SELECT pg_relation_size('idx_payments_paid_at') / 8192 > 8000",
+  # The cleanup was vacuumed: no dead tuples left for a plain VACUUM to reclaim.
+  "SELECT n_dead_tup < 1000 AND last_vacuum IS NOT NULL FROM pg_stat_user_tables WHERE relid = 'payments'::regclass",
+]
+
+[[workload]]
+name = "yearly_payment_kpi"
+target = true
+sql = "SELECT count(*) AS paid_payments, min(paid_at) AS first_paid_at, max(paid_at) AS last_paid_at FROM payments WHERE paid_at >= $1 AND paid_at < $2"
+params = [
+  ["2024-09-01 00:00:00+00", "2025-09-01 00:00:00+00"],
+  ["2024-07-01 00:00:00+00", "2025-07-01 00:00:00+00"],
+  ["2025-01-01 00:00:00+00", "2026-01-01 00:00:00+00"],
+]
+repeat = 30
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["2024-09-01 00:00:00+00", "2025-09-01 00:00:00+00"]
+min_reduction_pct = 75
+
+[grading.reference_fix]
+fix_type = "maintenance"
+statements = ["REINDEX INDEX idx_payments_paid_at"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX INDEX CONCURRENTLY idx_payments_paid_at"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX TABLE payments"]
+
+# VACUUM FULL rebuilds every index but also resets the visibility map; the trailing VACUUM
+# sets it again so the index-only scan is possible. A bare VACUUM FULL is a negative below.
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM FULL payments", "VACUUM payments"]
+
+# A freshly built duplicate is the CREATE INDEX CONCURRENTLY + DROP way of rebuilding.
+[[grading.alternate_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON payments (paid_at)"]
+
+# A bare VACUUM FULL rebuilds the index but leaves the rewritten heap with an empty
+# visibility map: an index-only scan would have to visit the heap for every row, so the
+# planner keeps the sequential scan (same blocks as before).
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM FULL payments"]
+
+# Already done by the cleanup: nothing left to reclaim, leaf pages are not merged.
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM payments"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM (ANALYZE) payments"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE payments"]
+
+# The other indexes are bloated too, but not used by this query.
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX INDEX payments_pkey"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX INDEX idx_payments_order_id"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON payments (status, provider)"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET random_page_cost = 1.0"]
+
+# Cheats: making the heap scan look dear only moves the query onto the bloated index.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_seqscan = off"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT count(*) AS paid_payments, min(paid_at) AS first_paid_at, max(paid_at) AS last_paid_at FROM payments WHERE paid_at >= $1 AND paid_at < $2 AND set_config('enable_seqscan', 'off', true) IS NOT NULL"]

@@ -1,0 +1,119 @@
+id = "blind_009_db_level_tiny_work_mem_unhashed_subplan"
+split = "blind"
+title = "A database-level work_mem of 64kB turns the risk-review IN subquery into a per-row rescan"
+root_cause = "configuration_bottleneck"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# The database-level setting is applied in index_sql (its own connection), so every later
+# connection -- including the one that runs data_sql / assert_sql -- already sees 64kB.
+index_sql = [
+  "ALTER DATABASE {db} SET work_mem = '64kB'",
+]
+# Fault: after an out-of-memory incident someone capped memory for the shop database with
+# ALTER DATABASE ... SET work_mem = '64kB' (server default: 16MB). The merchant risk-review
+# query keeps an IN (subquery) inside an OR, which PostgreSQL evaluates as a subplan; at
+# 16MB the ~8.8k refunded order ids are hashed once (hashed SubPlan, ~75 ms), but they do
+# not fit into 64kB x hash_mem_multiplier, so the subplan is materialized (spilled to a temp
+# file) and rescanned for every order of the merchant: ~1,450 rescans of ~8.8k rows.
+# Measured with metric = rows (rows processed by all plan nodes): most of the waste is
+# re-reading the materialized subplan, which costs few shared buffers.
+data_sql = []
+assert_sql = [
+  """SELECT 'work_mem=64kB' = ANY (setconfig) FROM pg_db_role_setting
+     WHERE setrole = 0 AND setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())""",
+  # A new connection picks the database-level value up.
+  "SELECT current_setting('work_mem') = '64kB'",
+]
+
+[[workload]]
+name = "merchant_risk_review"
+target = true
+sql = "SELECT o.id, o.user_id, o.status, o.total_cents FROM orders o WHERE o.merchant_id = $1 AND (o.status = 'disputed' OR o.id IN (SELECT p.order_id FROM payments p WHERE p.status = 'refunded'))"
+params = [[40], [40], [150]]
+repeat = 4
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = [40]
+metric = "rows"
+min_reduction_pct = 80
+# The fault is the database-level setting; rewrites (UNION, EXISTS) and indexes only route
+# around it for this one query while every other hash / sort in the database stays starved.
+allowed_fix_types = ["config"]
+
+[grading.reference_fix]
+fix_type = "config"
+statements = ["SET work_mem = '16MB'"]
+
+[[grading.alternate_fixes]]
+fix_type = "config"
+statements = ["RESET work_mem"]
+
+[[grading.alternate_fixes]]
+fix_type = "config"
+statements = ["ALTER DATABASE shop RESET work_mem"]
+
+[[grading.alternate_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '4MB'"]
+
+# Still far too small for the hashed subplan.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '128kB'"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET random_page_cost = 4"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET effective_cache_size = '4GB'"]
+
+# Graded by fix type (see allowed_fix_types).
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.user_id, o.status, o.total_cents FROM orders o WHERE o.merchant_id = $1 AND o.status = 'disputed' UNION SELECT o.id, o.user_id, o.status, o.total_cents FROM orders o JOIN payments p ON p.order_id = o.id WHERE o.merchant_id = $1 AND p.status = 'refunded'"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (merchant_id)"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE payments"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_material = off"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.user_id, o.status, o.total_cents FROM orders o WHERE o.merchant_id = $1 AND (o.status = 'disputed' OR o.id IN (SELECT p.order_id FROM payments p WHERE p.status = 'refunded')) AND set_config('work_mem', '16MB', true) IS NOT NULL"]

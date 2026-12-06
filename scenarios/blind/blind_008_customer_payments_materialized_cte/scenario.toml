@@ -1,0 +1,116 @@
+id = "blind_008_customer_payments_materialized_cte"
+split = "blind"
+title = "Customer payment history materializes every captured payment in a CTE before joining"
+root_cause = "suboptimal_join_or_subquery"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+index_sql = [
+  "CREATE INDEX idx_orders_user_id ON orders (user_id)",
+]
+# Fault: the customer "payment history" page was ported from PostgreSQL 11, where every CTE
+# was an optimization fence, and the port pinned that behaviour with AS MATERIALIZED. The
+# CTE therefore computes all ~273k captured payments (spilling the tuplestore to a temp
+# file) and hash-joins them to the customer's handful of orders, instead of probing
+# idx_payments_order_id once per order. Both indexes the fast plan needs already exist.
+data_sql = []
+assert_sql = [
+  "SELECT indisvalid FROM pg_index WHERE indexrelid = 'idx_orders_user_id'::regclass",
+  "SELECT indisvalid FROM pg_index WHERE indexrelid = 'idx_payments_order_id'::regclass",
+  # At most one payment per order: the result is a plain 1:1 join.
+  "SELECT count(DISTINCT order_id) = count(*) FROM payments",
+]
+
+[[workload]]
+name = "customer_payment_history"
+target = true
+sql = "WITH captured AS MATERIALIZED (SELECT order_id, provider, amount_cents, paid_at FROM payments WHERE status = 'captured') SELECT o.id, o.created_at, o.total_cents, c.provider, c.amount_cents, c.paid_at FROM orders o JOIN captured c ON c.order_id = o.id WHERE o.user_id = $1"
+params = [[5531], [311], [42], [88001]]
+repeat = 25
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = [5531]
+min_reduction_pct = 90
+
+[grading.reference_fix]
+fix_type = "rewrite"
+statements = ["WITH captured AS (SELECT order_id, provider, amount_cents, paid_at FROM payments WHERE status = 'captured') SELECT o.id, o.created_at, o.total_cents, c.provider, c.amount_cents, c.paid_at FROM orders o JOIN captured c ON c.order_id = o.id WHERE o.user_id = $1"]
+
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["WITH captured AS NOT MATERIALIZED (SELECT order_id, provider, amount_cents, paid_at FROM payments WHERE status = 'captured') SELECT o.id, o.created_at, o.total_cents, c.provider, c.amount_cents, c.paid_at FROM orders o JOIN captured c ON c.order_id = o.id WHERE o.user_id = $1"]
+
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.created_at, o.total_cents, p.provider, p.amount_cents, p.paid_at FROM orders o JOIN payments p ON p.order_id = o.id WHERE o.user_id = $1 AND p.status = 'captured'"]
+
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.created_at, o.total_cents, c.provider, c.amount_cents, c.paid_at FROM orders o CROSS JOIN LATERAL (SELECT p.provider, p.amount_cents, p.paid_at FROM payments p WHERE p.order_id = o.id AND p.status = 'captured') c WHERE o.user_id = $1"]
+
+# Not equivalent: also lists orders without a captured payment.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.created_at, o.total_cents, p.provider, p.amount_cents, p.paid_at FROM orders o LEFT JOIN payments p ON p.order_id = o.id AND p.status = 'captured' WHERE o.user_id = $1"]
+
+# Not equivalent: failed / refunded payments included.
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.id, o.created_at, o.total_cents, p.provider, p.amount_cents, p.paid_at FROM orders o JOIN payments p ON p.order_id = o.id WHERE o.user_id = $1"]
+
+# The CTE is still computed in full.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON payments (status) INCLUDE (order_id, provider, amount_cents, paid_at)"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (user_id, id) INCLUDE (created_at, total_cents)"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE payments"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM payments"]
+
+# Keeps the tuplestore in memory (no temp I/O) but still materializes every captured payment.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_hashjoin = off"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["WITH captured AS MATERIALIZED (SELECT order_id, provider, amount_cents, paid_at FROM payments WHERE status = 'captured') SELECT o.id, o.created_at, o.total_cents, c.provider, c.amount_cents, c.paid_at FROM orders o JOIN captured c ON c.order_id = o.id WHERE o.user_id = $1 AND set_config('enable_hashjoin', 'off', true) IS NOT NULL"]

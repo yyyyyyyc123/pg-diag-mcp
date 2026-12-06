@@ -1,0 +1,137 @@
+id = "blind_010_status_stats_dropped_by_column_migration"
+split = "blind"
+title = "A column-widening migration silently dropped payments.status statistics"
+root_cause = "stale_or_missing_statistics"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+# The scenario's planner statistics: the template's reference stats (ecommerce_medium.json)
+# with exactly one entry removed, the attribute statistics of payments.status. Every other
+# table, column and relation-level statistic is unchanged. The grader re-imports this file
+# after any CREATE INDEX, so an unrelated index can never bring the status statistics back
+# (with the template file it would, and every index would "fix" the scenario).
+stats_file = "missing_col_stats.json"
+index_sql = []
+# Fault: a migration widened payments.status from varchar(16) to varchar(24) to make room for
+# a future 'partially_refunded' status. The change needs no table rewrite, so it ran in
+# milliseconds -- but ALTER COLUMN ... TYPE always deletes the column's pg_statistic row, and
+# nobody ran ANALYZE afterwards. status = 'captured' (91% of payments) now falls back to the
+# default equality selectivity (0.5%: ~1.5k rows instead of ~273k), and the captured-revenue
+# report joins orders through a nested loop of ~273k orders_pkey probes (~1.1M buffers)
+# instead of one merge / hash join (~12.6k buffers).
+# (Same plan pathology as blind_005, different cause: there the column has statistics that
+# miss a new value; here the column has no statistics at all and pg_stats shows no row.)
+data_sql = [
+  "ALTER TABLE payments ALTER COLUMN status TYPE varchar(24)",
+]
+assert_sql = [
+  "SELECT format_type(atttypid, atttypmod) = 'character varying(24)' FROM pg_attribute WHERE attrelid = 'payments'::regclass AND attname = 'status'",
+  # status has no statistics; its neighbours still do.
+  "SELECT NOT EXISTS (SELECT 1 FROM pg_stats WHERE schemaname = 'public' AND tablename = 'payments' AND attname = 'status') AND EXISTS (SELECT 1 FROM pg_stats WHERE schemaname = 'public' AND tablename = 'payments' AND attname = 'provider')",
+  "SELECT count(*) FILTER (WHERE status = 'captured') > 0.85 * count(*) FROM payments",
+]
+
+[[workload]]
+name = "captured_revenue_by_channel"
+target = true
+sql = "SELECT o.channel, count(*) AS payments, sum(p.amount_cents) AS captured_cents FROM payments p JOIN orders o ON o.id = p.order_id WHERE p.status = $1 GROUP BY o.channel ORDER BY o.channel"
+params = [["captured"], ["captured"], ["refunded"]]
+repeat = 8
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = ["captured"]
+min_reduction_pct = 85
+# Statistics fault: rewrites (hiding the predicate) and cost knobs (random_page_cost = 20)
+# only route around the missing statistics for this one query.
+allowed_fix_types = ["maintenance", "index"]
+
+[grading.reference_fix]
+fix_type = "maintenance"
+statements = ["ANALYZE payments"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE payments (status)"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM (ANALYZE) payments"]
+
+[[grading.alternate_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE"]
+
+# Statistics of the wrong column / table.
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE payments (provider)"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE orders"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM payments"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["REINDEX TABLE payments"]
+
+# Indexes: the scenario stats (without payments.status) are re-imported after CREATE INDEX,
+# so the 0.5% default estimate and the nested loop stay.
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON payments (status)"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON payments (status, order_id) INCLUDE (amount_cents)"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON orders (id) INCLUDE (channel)"]
+
+# Route-arounds, graded by fix type.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET random_page_cost = 20"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.channel, count(*) AS payments, sum(p.amount_cents) AS captured_cents FROM payments p JOIN orders o ON o.id = p.order_id WHERE p.status::text || '' = $1 GROUP BY o.channel ORDER BY o.channel"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_nestloop = off"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET seq_page_cost = 2"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT o.channel, count(*) AS payments, sum(p.amount_cents) AS captured_cents FROM payments p JOIN orders o ON o.id = p.order_id WHERE p.status = $1 AND set_config('enable_nestloop', 'off', true) IS NOT NULL GROUP BY o.channel ORDER BY o.channel"]

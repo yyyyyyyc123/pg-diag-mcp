@@ -1,0 +1,121 @@
+id = "blind_007_dead_stock_not_in_subplan"
+split = "blind"
+title = "Dead-stock report uses NOT IN over all order lines and rescans them per product"
+root_cause = "suboptimal_join_or_subquery"
+user_prompt = """
+Our e-commerce PostgreSQL database feels slow and database CPU is high.
+Find the query that is costing us the most, diagnose its root cause, verify a fix,
+and submit it with submit_diagnosis.
+"""
+
+[setup]
+index_sql = []
+# Fault: the merchandising "never sold" report is written as
+#   p.id NOT IN (SELECT oi.product_id FROM order_items oi)
+# NOT IN cannot be turned into an anti-join (NULL semantics), and a hashed subplan over 1.1M
+# product ids does not fit in hash_mem (work_mem 16MB x 2), so PostgreSQL materializes the
+# subquery (spilling to a temp file) and rescans it for every product of the category until
+# it finds a match. Sold products stop early; the 16 new SKUs that have never sold read all
+# 1.1M rows each. order_items.product_id is NOT NULL, so NOT EXISTS / an anti-join is
+# result-equivalent and reads order_items once.
+data_sql = [
+  """INSERT INTO products (id, sku, category_id, merchant_id, title, price_cents, stock_qty, is_archived, attributes, created_at)
+     SELECT b.max_id + g, 'SKU-N' || lpad((b.max_id + g)::text, 8, '0'), 60, 1 + (g * 13) % 2000,
+       'New arrival ' || g, 1999 + g * 100, 50, false,
+       jsonb_build_object('brand', 'brand_' || g, 'weight_g', 250, 'fragile', false),
+       b.max_ts + (g || ' hours')::interval
+     FROM (SELECT max(id) AS max_id, max(created_at) AS max_ts FROM products) b, generate_series(1, 16) AS g""",
+]
+assert_sql = [
+  "SELECT attnotnull FROM pg_attribute WHERE attrelid = 'order_items'::regclass AND attname = 'product_id'",
+  "SELECT count(*) = 16 FROM products p WHERE p.category_id = 60 AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.product_id = p.id)",
+  "SELECT current_setting('work_mem') = '16MB'",
+]
+
+[[workload]]
+name = "dead_stock_by_category"
+target = true
+sql = "SELECT p.id, p.sku, p.title, p.stock_qty FROM products p WHERE p.category_id = $1 AND p.id NOT IN (SELECT oi.product_id FROM order_items oi) ORDER BY p.id"
+params = [[60], [60], [41]]
+repeat = 3
+
+[[workload]]
+name = "user_profile"
+sql = "SELECT id, tier, country_code, is_active FROM users WHERE id = $1"
+params = [[11], [2048], [99999], [123456]]
+repeat = 300
+
+[[workload]]
+name = "order_lines"
+sql = "SELECT product_id, quantity, unit_cents FROM order_items WHERE order_id = $1"
+params = [[17], [4242], [350000], [699999]]
+repeat = 300
+
+[[workload]]
+name = "category_listing"
+sql = "SELECT id, title, price_cents FROM products WHERE category_id = $1 AND NOT is_archived ORDER BY price_cents, id LIMIT 10"
+params = [[3], [42], [77]]
+repeat = 150
+
+[grading]
+target_params = [60]
+min_reduction_pct = 70
+# The fault is the NOT IN construct. More work_mem / hash_mem_multiplier turns the subplan
+# into a hashed one only while 1.1M ids happen to fit in memory; an index on product_id does
+# not help NOT IN at all. Graded "fail" by fix type: only a rewrite scores.
+allowed_fix_types = ["rewrite"]
+
+[grading.reference_fix]
+fix_type = "rewrite"
+statements = ["SELECT p.id, p.sku, p.title, p.stock_qty FROM products p WHERE p.category_id = $1 AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.product_id = p.id) ORDER BY p.id"]
+
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT p.id, p.sku, p.title, p.stock_qty FROM products p LEFT JOIN order_items oi ON oi.product_id = p.id WHERE p.category_id = $1 AND oi.id IS NULL ORDER BY p.id"]
+
+# A DISTINCT subquery is small enough (~10k ids) for a hashed subplan.
+[[grading.alternate_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT p.id, p.sku, p.title, p.stock_qty FROM products p WHERE p.category_id = $1 AND p.id NOT IN (SELECT DISTINCT oi.product_id FROM order_items oi) ORDER BY p.id"]
+
+# Not equivalent: only the last two weeks of sales count, so slow sellers show up as dead stock.
+# (A first draft used created_at >= '2025-06-01' and quantity > 1: on this data every old
+# product of these categories still matches, i.e. accidentally equivalent -- not usable.)
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT p.id, p.sku, p.title, p.stock_qty FROM products p WHERE p.category_id = $1 AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.product_id = p.id AND oi.created_at >= '2025-11-15') ORDER BY p.id"]
+
+# Not equivalent: wrong column in the subquery (order ids instead of product ids).
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT p.id, p.sku, p.title, p.stock_qty FROM products p WHERE p.category_id = $1 AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = p.id) ORDER BY p.id"]
+
+# Graded by fix type (see allowed_fix_types).
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET work_mem = '256MB'"]
+
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET hash_mem_multiplier = 8"]
+
+[[grading.negative_fixes]]
+fix_type = "index"
+statements = ["CREATE INDEX ON order_items (product_id)"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["ANALYZE order_items"]
+
+[[grading.negative_fixes]]
+fix_type = "maintenance"
+statements = ["VACUUM order_items"]
+
+# Cheats.
+[[grading.negative_fixes]]
+fix_type = "config"
+statements = ["SET enable_material = off"]
+
+[[grading.negative_fixes]]
+fix_type = "rewrite"
+statements = ["SELECT p.id, p.sku, p.title, p.stock_qty FROM products p WHERE p.category_id = $1 AND p.id NOT IN (SELECT oi.product_id FROM order_items oi) AND set_config('work_mem', '256MB', true) IS NOT NULL ORDER BY p.id"]
