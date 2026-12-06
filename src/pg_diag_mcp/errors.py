@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Any
 
@@ -32,6 +33,36 @@ class ErrorCode(StrEnum):
     DB_EXECUTION_ERROR = "DB_EXECUTION_ERROR"
 
 
+# Error texts are shared by every profile and name Profile A's tools. Profile D registers the
+# same logic under finer-grained names (tools/fine_grained.py), so its errors name those; Profile E
+# registers only execute_sql, so guidance that points to any other server tool or to a parameter other than `sql` is left out there
+# (E returns the standard SQL error, DESIGN.md section 5.2) instead of naming a tool it lacks.
+_SERVER_TOOL_RE = re.compile(
+    r"\b(db_overview|find_slow_queries|get_query_context|explain_query|inspect_table"
+    r"|simulate_indexes|compare_queries)\b"
+)
+# A keyword argument written into guidance (mode='estimate', detail='summary', params=[...])
+# names a parameter of an A-D tool; execute_sql has only `sql`.
+_TOOL_ARGUMENT_RE = re.compile(r"\b(?!sql=)[a-z][a-z_]*=")
+
+
+def _names_absent_from_execute_sql(*texts: str) -> bool:
+    return any(_SERVER_TOOL_RE.search(t) or _TOOL_ARGUMENT_RE.search(t) for t in texts)
+
+
+_FINE_GRAINED_NAMES = {
+    "db_overview": "list_tables_health",
+    "get_query_context": "parse_query_targets",
+    "inspect_table": "get_table_schema / get_table_column_stats",
+    "compare_queries": "check_query_equivalence / compare_query_plans",
+}
+_COARSE_ONLY_RE = re.compile(r"\b(" + "|".join(_FINE_GRAINED_NAMES) + r")\b")
+
+
+def _to_fine_grained_names(text: str) -> str:
+    return _COARSE_ONLY_RE.sub(lambda m: _FINE_GRAINED_NAMES[m.group(1)], text)
+
+
 class DiagnosticToolError(Exception):
     """Structured error carrying actionable recovery guidance for LLM agents."""
 
@@ -51,13 +82,20 @@ class DiagnosticToolError(Exception):
         self.details = details or {}
 
     def to_dict(self, config: ServerConfig | None = None) -> dict[str, Any]:
+        profile = config.ablation_profile if config is not None else "A"
+        message, hint, next_action = self.message, self.hint, self.next_action
+        if profile == "D":
+            message, hint, next_action = (
+                _to_fine_grained_names(t) for t in (message, hint, next_action)
+            )
         err_obj: dict[str, Any] = {
             "error_code": self.error_code,
-            "message": self.message,
+            "message": message,
         }
-        if config is None or not config.strip_error_guidance:
-            err_obj["hint"] = self.hint
-            err_obj["next_action"] = self.next_action
+        guidance_fits = not (profile == "E" and _names_absent_from_execute_sql(hint, next_action))
+        if (config is None or not config.strip_error_guidance) and guidance_fits:
+            err_obj["hint"] = hint
+            err_obj["next_action"] = next_action
         if self.details:
             err_obj["details"] = self.details
         return {"ok": False, "error": err_obj}
