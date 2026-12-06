@@ -254,7 +254,9 @@ async def run_agent(
                 out.invalid_tool_calls += 1
                 result = json.dumps({"ok": False, "error": f"invalid JSON arguments: {exc}"})
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
-                out.events.append({"type": "tool", "name": name, "args": raw_args, "output": result})
+                out.events.append(
+                    {"type": "tool", "name": name, "args": raw_args, "output": result, "is_error": True}
+                )
                 continue
             if name == SUBMIT_TOOL_NAME:
                 out.submission = args

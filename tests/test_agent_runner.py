@@ -101,6 +101,9 @@ def test_bad_arguments_and_unknown_tools_are_reported_not_executed() -> None:
     assert out.invalid_tool_calls == 2 and out.submission == SUBMISSION
     tool_msgs = [m for m in script.seen[1] if m["role"] == "tool"]
     assert "invalid JSON" in tool_msgs[0]["content"] and "unknown tool" in tool_msgs[1]["content"]
+    # Every tool event carries is_error, so log analysis can rely on it.
+    tool_events = [e for e in out.events if e["type"] == "tool"]
+    assert [e["is_error"] for e in tool_events] == [True, True]
 
 
 def test_framework_errors_and_ok_false_payloads_count_as_invalid() -> None:
