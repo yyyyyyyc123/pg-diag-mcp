@@ -2,7 +2,7 @@
 
 Usage:
   python scripts/dry_run.py --model deepseek/deepseek-chat --profiles A E [--scenarios ID ...]
-                            [--max-steps 15] [--out logs/dryrun/<run>]
+                            [--max-steps 25] [--out logs/dryrun/<run>]
 
 Needs the `bench` extra (LiteLLM) and the provider's API key in the environment
 (e.g. DEEPSEEK_API_KEY). Trials run one at a time (the grader times queries). Each trial writes

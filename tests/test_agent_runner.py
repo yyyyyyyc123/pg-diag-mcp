@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from pg_diag_mcp.bench.agent_runner import (
+    LAST_TURN_NOTICE,
     SUBMIT_TOOL_NAME,
     run_agent,
     submit_tool_schema,
@@ -45,8 +46,12 @@ class _Session:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> str:
+    async def call(self, name: str, arguments: dict[str, Any]) -> str | tuple[str, bool]:
         self.calls.append((name, arguments))
+        if "table" in arguments:  # what the MCP framework returns for a schema mismatch
+            return "Error executing tool db_overview: 1 validation error", True
+        if arguments.get("detail") == "bad":
+            return json.dumps({"ok": False, "error": {"error_code": "INVALID_INPUT"}})
         return json.dumps({"ok": True, "tool": name})
 
 
@@ -98,11 +103,26 @@ def test_bad_arguments_and_unknown_tools_are_reported_not_executed() -> None:
     assert "invalid JSON" in tool_msgs[0]["content"] and "unknown tool" in tool_msgs[1]["content"]
 
 
+def test_framework_errors_and_ok_false_payloads_count_as_invalid() -> None:
+    script = _Script([
+        _resp(_call("c1", "db_overview", {"table": "orders"}), _call("c2", "db_overview", {"detail": "bad"})),
+        _resp(_call("c3", "db_overview", {})),
+        _resp(_call("c4", SUBMIT_TOOL_NAME, SUBMISSION)),
+    ])
+    out = _run(script, _Session())
+    assert out.tool_calls == 4 and out.invalid_tool_calls == 2
+    flags = [e["is_error"] for e in out.events if e["type"] == "tool"]
+    assert flags == [True, True, False]
+
+
 def test_running_out_of_steps_is_unsubmitted_and_text_only_turns_are_nudged() -> None:
     script = _Script([_resp(content="thinking"), _resp(_call("c1", "db_overview", {}))])
     out = _run(script, _Session(), max_steps=2)
     assert out.submission is None and out.stop_reason == "max_steps" and out.steps == 2
-    assert "submit_diagnosis" in script.seen[1][-1]["content"]  # nudge after the text-only turn
+    nudge, last = script.seen[1][-2:]  # nudge after the text-only turn, then the last-turn notice
+    assert "submit_diagnosis" in nudge["content"]
+    assert last == {"role": "user", "content": LAST_TURN_NOTICE}
+    assert "last turn" not in json.dumps(script.seen[0])
 
 
 def test_submit_schema_is_self_contained_and_prompt_hash_is_stable() -> None:

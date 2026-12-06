@@ -25,6 +25,7 @@ from pg_diag_mcp.safety import (
     analyze_sql,
     bind_positional_params,
     ensure_explainable,
+    index_ddl_names,
     validate_index_ddl,
 )
 
@@ -75,6 +76,60 @@ def _run_cost_explain(
     return summarize_explain_json(row["QUERY PLAN"], mode=plan_mode, detail=detail), plan_mode
 
 
+_RELKIND_NAMES = {
+    "r": "table", "i": "index", "I": "partitioned index", "S": "sequence", "v": "view",
+    "m": "materialized view", "c": "composite type", "f": "foreign table", "p": "partitioned table",
+}
+
+
+def _ensure_index_name_is_free(cur: Any, ddl: str) -> None:
+    """hypopg names its virtual indexes itself, so a candidate whose explicit name is already
+    taken in the table's schema simulates fine but fails (or, with IF NOT EXISTS, silently
+    does nothing) when the DDL is really executed. Report that like PostgreSQL would."""
+    index_name, schema, table, if_not_exists = index_ddl_names(ddl)
+    if index_name is None or table is None:
+        return
+    qualified = ".".join(
+        '"' + part.replace('"', '""') + '"' for part in ([schema] if schema else []) + [table]
+    )
+    cur.execute(
+        """
+        SELECT c.relkind, n.nspname, i.indisvalid
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_index i ON i.indexrelid = c.oid
+        WHERE c.relname = %s
+          AND c.relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = to_regclass(%s))
+        """,
+        (index_name, qualified),
+    )
+    row = cur.fetchone()
+    if not row:
+        return
+    kind = _RELKIND_NAMES.get(row["relkind"], "relation")
+    state = ""
+    if row["relkind"] in ("i", "I"):
+        state = " (valid)" if row["indisvalid"] else " (INVALID: not used by the planner)"
+    effect = (
+        "IF NOT EXISTS would make it create nothing"
+        if if_not_exists
+        else f'executing it would fail with: relation "{index_name}" already exists'
+    )
+    raise DiagnosticToolError(
+        error_code=ErrorCode.INVALID_INDEX_DDL,
+        message=(
+            f"A {kind} named {index_name!r} already exists in schema {row['nspname']!r}{state}; "
+            f"{effect}. hypopg ignores index names, so the simulation would not show this."
+        ),
+        hint=(
+            "A CREATE INDEX fix is executed as written. To create a new index use an unused name "
+            "or omit the name; an existing index is rebuilt with REINDEX INDEX "
+            "(fix_type='maintenance'), not with CREATE INDEX."
+        ),
+        next_action="Rename or drop the explicit index name and call simulate_indexes again.",
+    )
+
+
 def run_simulate_indexes(
     db: DatabaseManager,
     *,
@@ -119,6 +174,8 @@ def run_simulate_indexes(
                 ),
             )
 
+        for ddl in index_ddls:
+            _ensure_index_name_is_free(cur, ddl)
         version_num = db.get_server_version_num(cur)
         cur.execute("SELECT hypopg_reset()")
         try:

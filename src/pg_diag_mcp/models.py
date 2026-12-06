@@ -57,7 +57,7 @@ class DiagnosisSubmission(BaseModel):
             "rewritten SELECT query for 'rewrite', VACUUM / ANALYZE / REINDEX {INDEX|TABLE} / "
             "CLUSTER statements on user tables for 'maintenance', "
             "or, for 'config', one SET / RESET / ALTER {SYSTEM|DATABASE|ROLE} ... SET|RESET "
-            "statement per entry."
+            "statement per entry (enable_* settings may only be switched on or reset, never off)."
         ),
     )
     rationale: str = Field(

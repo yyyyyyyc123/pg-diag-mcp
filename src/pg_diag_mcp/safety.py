@@ -461,6 +461,29 @@ def validate_index_ddl(ddl: str) -> str:
     return normalized_ddl
 
 
+def _pg_ident(node: Any) -> str | None:
+    """PostgreSQL's spelling of an identifier: unquoted names fold to lower case."""
+    if node is None:
+        return None
+    if isinstance(node, exp.Identifier):
+        return node.this if node.quoted else node.this.lower()
+    name = getattr(node, "name", None) or str(node)
+    return name.lower() if name else None
+
+
+def index_ddl_names(ddl: str) -> tuple[str | None, str | None, str | None, bool]:
+    """(index name or None, table schema or None, table name, IF NOT EXISTS) of a CREATE INDEX
+    that `validate_index_ddl` accepted, as PostgreSQL would resolve the identifiers."""
+    create = sqlglot.parse_one(ddl.strip().rstrip(";"), read="postgres")
+    index = create.this
+    name_node = index.args.get("this") if isinstance(index, exp.Index) else None
+    table = index.args.get("table") if isinstance(index, exp.Index) else None
+    index_name = _pg_ident(name_node) if name_node is not None and getattr(name_node, "this", None) else None
+    schema = _pg_ident(table.args.get("db")) if table is not None and table.args.get("db") else None
+    table_name = _pg_ident(table.this) if table is not None else None
+    return index_name, schema, table_name, bool(create.args.get("exists"))
+
+
 def bind_positional_params(
     sql_text: str,
     placeholders: Sequence[int],

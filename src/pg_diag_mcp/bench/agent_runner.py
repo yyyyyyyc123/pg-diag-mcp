@@ -4,8 +4,9 @@ Lifecycle of a trial (DESIGN.md 2.3):
 1. `ScenarioRunner.trial` builds the fault state, replays the workload and checks the target ranks #1.
 2. A fresh stdio MCP server process for the profile (A–E) is started on the clone.
 3. The model gets the server's tools plus the harness-injected `submit_diagnosis` and works for
-   at most `max_steps` model turns (temperature 0). A run that never calls `submit_diagnosis`
-   is `unsubmitted` (scored as a failure).
+   at most `max_steps` model turns (temperature 0; default 25, the last one preceded by a
+   fixed "last turn, submit now" notice). A run that never calls `submit_diagnosis` is
+   `unsubmitted` (scored as a failure).
 4. The submission is graded with `grade_submission` on its own fresh clone.
 
 Everything is written to one JSONL file per trial (messages, tool calls and outputs, token usage,
@@ -29,7 +30,11 @@ from pg_diag_mcp.bench.scenarios import Scenario, ScenarioRunner
 from pg_diag_mcp.models import MAX_RECOMMENDED_INDEXES, RootCauseCategory
 
 SUBMIT_TOOL_NAME = "submit_diagnosis"
-DEFAULT_MAX_STEPS = 15
+DEFAULT_MAX_STEPS = 25
+LAST_TURN_NOTICE = (
+    "This is your last turn. Call submit_diagnosis now with your best diagnosis and fix; "
+    "a session that ends without it counts as a failure."
+)
 # Tool outputs are passed to the model verbatim; this only guards the harness against a
 # runaway payload (Profile E already truncates at 50,000 characters, A-D have budgets).
 MAX_TOOL_OUTPUT_CHARS = 60_000
@@ -96,7 +101,8 @@ def submit_tool_schema() -> dict[str, Any]:
                             "only; rewrite: exactly one SELECT using the original $n placeholders; "
                             "maintenance: VACUUM / ANALYZE / REINDEX {INDEX|TABLE} / CLUSTER on user "
                             "tables; config: one SET / RESET / ALTER {SYSTEM|DATABASE|ROLE} ... "
-                            "SET|RESET statement per entry."
+                            "SET|RESET statement per entry; enable_* settings may only be switched "
+                            "on or reset, never off."
                         ),
                     },
                     "rationale": {"type": "string", "minLength": 1},
@@ -122,7 +128,10 @@ def mcp_tool_to_openai(tool: Any) -> dict[str, Any]:
 
 
 class ToolSession(Protocol):
-    async def call(self, name: str, arguments: dict[str, Any]) -> str: ...
+    async def call(self, name: str, arguments: dict[str, Any]) -> str | tuple[str, bool]:
+        """Tool output text, or (text, is_error) when the transport reports failures out of
+        band (MCP `isError`: e.g. argument validation errors are plain text, not JSON)."""
+        ...
 
 
 CompletionFn = Callable[..., Awaitable[Any]]
@@ -196,6 +205,11 @@ async def run_agent(
 
     while out.steps < max_steps:
         out.steps += 1
+        if out.steps == max_steps and max_steps > 1:
+            # Same notice for every model and profile: unsubmitted runs should reflect a lack of
+            # a diagnosis, not a lost count of turns.
+            messages.append({"role": "user", "content": LAST_TURN_NOTICE})
+            out.events.append({"type": "harness", "content": LAST_TURN_NOTICE})
         t0 = time.monotonic()
         resp = await completion_fn(
             model=model, messages=messages, tools=all_tools, temperature=temperature
@@ -248,36 +262,48 @@ async def run_agent(
                 )
                 out.messages = messages
                 return out
+            is_error = False
             if name not in server_tools:
                 out.invalid_tool_calls += 1
+                is_error = True
                 result = json.dumps({"ok": False, "error": f"unknown tool {name!r}"})
             else:
-                result = await session.call(name, args)
-                try:
-                    if json.loads(result).get("ok") is False:
-                        out.invalid_tool_calls += 1
-                except (json.JSONDecodeError, AttributeError):
-                    pass
+                called = await session.call(name, args)
+                result, is_error = called if isinstance(called, tuple) else (called, False)
+                is_error = is_error or _is_error_payload(result)
+                if is_error:
+                    out.invalid_tool_calls += 1
             if len(result) > MAX_TOOL_OUTPUT_CHARS:
                 result = result[:MAX_TOOL_OUTPUT_CHARS] + "\n...[harness truncated]"
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
-            out.events.append({"type": "tool", "name": name, "args": args, "output": result})
+            out.events.append(
+                {"type": "tool", "name": name, "args": args, "output": result, "is_error": is_error}
+            )
 
     out.stop_reason = "max_steps"
     out.messages = messages
     return out
 
 
+def _is_error_payload(text: str) -> bool:
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(payload, dict) and payload.get("ok") is False
+
+
 class _McpToolSession:
     def __init__(self, session: Any) -> None:
         self._session = session
 
-    async def call(self, name: str, arguments: dict[str, Any]) -> str:
+    async def call(self, name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
         try:
             res = await self._session.call_tool(name, arguments)
-        except Exception as exc:  # transport / validation errors are shown to the model
-            return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
-        return "".join(getattr(c, "text", "") for c in res.content)
+        except Exception as exc:  # transport errors are shown to the model
+            return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), True
+        text = "".join(getattr(c, "text", "") for c in res.content)
+        return text, bool(getattr(res, "is_error", False))
 
 
 async def _run_with_mcp(

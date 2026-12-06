@@ -12,20 +12,28 @@ exclusively by the benchmark evaluation harness.
 
 from __future__ import annotations
 
+import dataclasses
+import difflib
 import json
 from collections.abc import Callable
 from typing import Any, Literal
 
+from pydantic import ValidationError
+
 try:
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver import MCPServer as FastMCP
+    from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 except ImportError:  # pragma: no cover - backward compatibility for mcp 1.x
     from mcp.server.fastmcp import FastMCP  # type: ignore[no-redef]
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
+    from mcp.server.fastmcp.exceptions import ToolError  # type: ignore[no-redef]
+
+    UnexpectedToolError = ()  # type: ignore[assignment,misc]
 
 from pg_diag_mcp.config import DetailLevel, ServerConfig
 from pg_diag_mcp.db import DatabaseManager
-from pg_diag_mcp.errors import map_pg_exception
+from pg_diag_mcp.errors import DiagnosticToolError, ErrorCode, map_pg_exception
 from pg_diag_mcp.models import ExplainMode, SlowQuerySortBy
 from pg_diag_mcp.tools.baseline import run_raw_execute_sql
 from pg_diag_mcp.tools.explain import run_explain_query
@@ -307,21 +315,118 @@ class DiagnosticService:
         return self._safe_call(run_raw_execute_sql, sql=sql)
 
 
+def _describe_param(spec: dict[str, Any]) -> str:
+    if "enum" in spec:
+        return "one of " + ", ".join(repr(v) for v in spec["enum"])
+    variants = spec.get("anyOf") or [spec]
+    kinds = []
+    for v in variants:
+        kind = v.get("type", "any")
+        if kind == "array" and isinstance(v.get("items"), dict) and v["items"].get("type"):
+            kind = f"array of {v['items']['type']}"
+        if "enum" in v:
+            kind = "one of " + ", ".join(repr(x) for x in v["enum"])
+        kinds.append(kind)
+    return " | ".join(kinds)
+
+
+def argument_validation_error(
+    tool_name: str, schema: dict[str, Any], arguments: dict[str, Any], exc: ValidationError
+) -> DiagnosticToolError:
+    """Turn a framework-level argument validation failure into the structured error every
+    other tool failure uses (Profiles A-D). `message` states what is wrong; `hint` and
+    `next_action` (stripped in Profile B) carry the tool's parameter list and a retry."""
+    props: dict[str, Any] = schema.get("properties", {}) or {}
+    required = list(schema.get("required", []) or [])
+    problems: list[str] = []
+    for err in exc.errors():
+        field = ".".join(str(part) for part in err.get("loc", ())) or "(arguments)"
+        if err.get("type") == "missing":
+            problems.append(f"missing required argument '{field}'")
+        else:
+            problems.append(f"invalid value for '{field}': {err.get('msg')}")
+    unknown = sorted(k for k in arguments if k not in props)
+    problems.extend(f"unknown argument '{k}'" for k in unknown)
+
+    lines = []
+    for pname, spec in props.items():
+        if pname in required:
+            lines.append(f"{pname} ({_describe_param(spec)}, required)")
+        else:
+            lines.append(f"{pname} ({_describe_param(spec)}, default {json.dumps(spec.get('default'))})")
+    hint = f"{tool_name} accepts: " + "; ".join(lines) + "."
+    suggestions = []
+    for k in unknown:
+        match = difflib.get_close_matches(k, list(props), n=1, cutoff=0.5)
+        if match:
+            suggestions.append(f"'{k}' -> '{match[0]}'")
+    if suggestions:
+        hint += " Possibly meant: " + ", ".join(suggestions) + "."
+    req = ", ".join(required) if required else "none"
+    return DiagnosticToolError(
+        error_code=ErrorCode.INVALID_INPUT,
+        message=f"Invalid arguments for {tool_name}: " + "; ".join(problems) + ".",
+        hint=hint,
+        next_action=(
+            f"Call {tool_name} again using only the parameter names and value types listed in "
+            f"the hint (required: {req})."
+        ),
+        details={"unknown_arguments": unknown} if unknown else None,
+    )
+
+
+class _GuidedArgumentsServer(MCPServer):  # type: ignore[misc,valid-type]
+    """MCPServer whose argument validation failures come back as the structured error
+    envelope (`ok: false`, `error_code`, `hint`, `next_action`) instead of the framework's raw
+    pydantic text. Used for Profiles A-D; Profile E keeps the framework default, like the
+    community single-tool servers it stands for."""
+
+    def __init__(self, *args: Any, diag_config: ServerConfig, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._diag_config = diag_config
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as exc:
+            cause = exc.__cause__
+            if isinstance(exc, UnexpectedToolError) or not isinstance(cause, ValidationError):
+                raise
+            tool = self._tool_manager.get_tool(name)
+            if tool is None:
+                raise
+            err = argument_validation_error(name, tool.parameters, arguments or {}, cause)
+            return tool.fn_metadata.convert_result(_to_json_text(err.to_dict(self._diag_config)))
+
+
 def create_mcp_server(
     config: ServerConfig | None = None,
     service: DiagnosticService | None = None,
 ) -> MCPServer:
     """Create and configure an MCPServer (mcp 2.x) instance for the selected ablation profile."""
-    cfg = config or ServerConfig.from_env()
+    cfg = config or (service.config if service is not None else ServerConfig.from_env())
+    if cfg.ablation_profile == "E" and (cfg.pool_min_size, cfg.pool_max_size) != (1, 1):
+        # One session for the whole agent run, like a community server reusing its idle
+        # client: session state the agent creates through execute_sql (hypopg's hypothetical
+        # indexes, which survive ROLLBACK) must be visible on every later call. With a larger
+        # pool, consecutive calls alternated between two backends (pool check-in resets run in
+        # the background), so a hypothetical index showed up in every second EXPLAIN only.
+        cfg = dataclasses.replace(cfg, pool_min_size=1, pool_max_size=1)
     svc = service or DiagnosticService(cfg)
-    mcp = MCPServer(
-        name="pg-diag-mcp",
-        instructions=(
-            "PostgreSQL slow-query diagnostic MCP server. Read-only by design: never attempts "
-            "DDL, DML mutations, VACUUM, or ANALYZE; use simulate_indexes and compare_queries "
-            "to validate fixes."
-        ),
+    # Server-level instructions name only tools this profile registers (the benchmark harness
+    # does not forward them to the model; other MCP clients may).
+    validate_with = {
+        "E": "",
+        "D": "; use simulate_indexes, check_query_equivalence and compare_query_plans to validate fixes",
+    }.get(cfg.ablation_profile, "; use simulate_indexes and compare_queries to validate fixes")
+    instructions = (
+        "PostgreSQL slow-query diagnostic MCP server. Read-only by design: never attempts "
+        f"DDL, DML mutations, VACUUM, or ANALYZE{validate_with}."
     )
+    if cfg.ablation_profile == "E":
+        mcp = MCPServer(name="pg-diag-mcp", instructions=instructions)
+    else:
+        mcp = _GuidedArgumentsServer(name="pg-diag-mcp", instructions=instructions, diag_config=cfg)
 
     if cfg.ablation_profile in {"A", "B", "C"}:
         _register_ergonomic_tools(mcp, svc)

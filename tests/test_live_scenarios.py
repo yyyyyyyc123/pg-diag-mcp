@@ -703,3 +703,56 @@ def test_rewrite_may_keep_normalized_constant_placeholders(runner: ScenarioRunne
              "WHERE created_at >= ($1::date)::timestamp AT TIME ZONE $3"),
     )
     assert beyond.status == "invalid_submission" and "$3" in beyond.reason
+
+
+def test_profile_e_keeps_one_session_so_hypothetical_indexes_persist(runner: ScenarioRunner) -> None:
+    """execute_sql calls alternated between two pooled backends: a hypopg index created by the
+    agent was visible in every second call only. Profile E now uses one session."""
+    from pg_diag_mcp.config import ServerConfig
+    from pg_diag_mcp.server import create_mcp_server
+
+    with runner.manager.isolated_trial_db(template_db="bench_template", prefix="hypo") as clone:
+        mcp = create_mcp_server(ServerConfig(dsn=clone.readonly_dsn, ablation_profile="E"))
+
+        async def q(sql: str) -> dict[str, Any]:
+            res = await mcp.call_tool("execute_sql", {"sql": sql})
+            return json.loads(res.content[0].text)
+
+        async def scenario() -> list[tuple[int, int]]:
+            await q("SELECT * FROM hypopg_create_index('CREATE INDEX ON orders (user_id)')")
+            out = []
+            for _ in range(8):
+                r = await q("SELECT pg_backend_pid() AS pid, (SELECT count(*) FROM hypopg_list_indexes) AS n")
+                out.append((r["rows"][0]["pid"], r["rows"][0]["n"]))
+            return out
+
+        seen = asyncio.run(scenario())
+    assert len({pid for pid, _ in seen}) == 1 and all(n == 1 for _, n in seen), seen
+
+
+def test_simulate_indexes_rejects_a_name_that_is_already_taken(runner: ScenarioRunner) -> None:
+    """dev_008 dry run: the model simulated `CREATE INDEX idx_orders_user_id ...` (hypopg ignores
+    the name, cost -99.9%), submitted it, and the grader failed on the INVALID index of that name."""
+    from pg_diag_mcp.config import ServerConfig
+    from pg_diag_mcp.server import DiagnosticService
+
+    scenario = _scenario("dev_008_orders_user_index_left_invalid")
+    sql = "SELECT count(*) FROM orders WHERE user_id = $1"
+    with runner.prepared_clone(scenario, prefix="hyponame") as clone:
+        svc = DiagnosticService(ServerConfig(dsn=clone.readonly_dsn, ablation_profile="A"))
+        try:
+            taken = svc.simulate_indexes(
+                sql=sql, index_ddls=["CREATE INDEX idx_orders_user_id ON public.orders USING btree (user_id)"], params=[812]
+            )
+            assert taken["ok"] is False and taken["error"]["error_code"] == "INVALID_INDEX_DDL"
+            assert "already exists" in taken["error"]["message"] and "INVALID" in taken["error"]["message"]
+            assert "REINDEX INDEX" in taken["error"]["hint"]
+            quiet = svc.simulate_indexes(
+                sql=sql, index_ddls=["CREATE INDEX IF NOT EXISTS IDX_ORDERS_USER_ID ON orders (user_id)"], params=[812]
+            )
+            assert quiet["ok"] is False and "create nothing" in quiet["error"]["message"]
+            for free in ("CREATE INDEX idx_orders_user_id_v2 ON orders (user_id)", "CREATE INDEX ON orders (user_id)"):
+                res = svc.simulate_indexes(sql=sql, index_ddls=[free], params=[812])
+                assert res.get("ok", True) is not False, res
+        finally:
+            svc.close()
