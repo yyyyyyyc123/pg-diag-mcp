@@ -438,6 +438,7 @@ class TrialRecord:
     response_models: list[str] = field(default_factory=list)
     reasoning_missing_steps: int = 0
     model_responses: int = 0
+    added_index_bytes: int | None = None  # index fixes that were executed by the grader
 
 
 def run_trial(
@@ -537,6 +538,8 @@ def run_trial(
         response_models=list(outcome.response_models) if outcome else [],
         reasoning_missing_steps=outcome.reasoning_missing_steps if outcome else 0,
         model_responses=sum(e.get("type") == "model" for e in outcome.events) if outcome else 0,
+        added_index_bytes=(int((grade or {}).get("added_index_bytes") or 0)
+                           if grade is not None and sub.get("fix_type") == "index" else None),
     )
     meta: dict[str, Any] = {
         "type": "meta", "model": model, "profile": profile, "scenario": scenario.id,

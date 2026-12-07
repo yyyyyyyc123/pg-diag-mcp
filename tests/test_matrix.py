@@ -141,3 +141,67 @@ def test_report_scores_excludes_and_tests_hypotheses(tmp_path: Path) -> None:
     assert hyp[0]["p"] == pytest.approx(4 / 16)
     md = render_markdown(cfg, hyp, excluded, retries)
     assert "m:A" in md and "H1" in md
+
+
+def test_per_model_profiles_in_one_shuffled_plan() -> None:
+    from pg_diag_mcp.bench.matrix import build_plan_by_model, parse_model_profiles
+
+    mp = parse_model_profiles(["flash", "pro"], ["A", "B", "C", "D", "E"], ["pro=A,E"])
+    assert mp == {"flash": ["A", "B", "C", "D", "E"], "pro": ["A", "E"]}
+    plan = build_plan_by_model(mp, [f"s{i}" for i in range(10)], 3, seed=20261207)
+    assert len(plan) == 5 * 30 + 2 * 30
+    assert {t.profile for t in plan if t.model == "pro"} == {"A", "E"}
+    models_in_first_half = {t.model for t in plan[:30]}
+    assert models_in_first_half == {"flash", "pro"}  # interleaved, not blocked by model
+    # same mapping in another order -> identical plan
+    again = build_plan_by_model({"pro": ["E", "A"], "flash": list("EDCBA")},
+                                [f"s{i}" for i in range(9, -1, -1)], 3, seed=20261207)
+    assert plan_sha256(again) == plan_sha256(plan)
+    # equal profiles for every model -> the same plan as build_plan
+    assert build_plan_by_model({"m": ["A", "E"]}, ["s"], 2, 1) == build_plan(["m"], ["A", "E"], ["s"], 2, 1)
+    with pytest.raises(MatrixError, match="not in --models"):
+        parse_model_profiles(["flash"], ["A"], ["pro=A"])
+    with pytest.raises(MatrixError, match="lists no profile"):
+        parse_model_profiles(["flash"], ["A"], ["flash="])
+
+
+def test_report_added_index_size_and_custom_ci_level(tmp_path: Path) -> None:
+    rows = []
+    for s, (fix, size) in enumerate([("index", 10 * 2**20), ("index", 30 * 2**20), ("rewrite", None)]):
+        rows.append(_rec(f"m__A__s{s}__r1", "pass", fix_type=fix, added_index_bytes=size))
+        rows.append(_rec(f"m__E__s{s}__r1", "fail", fix_type="index", added_index_bytes=99 * 2**20))
+    for row in rows:
+        row.update(root_cause_correct=True, steps=5, tool_calls=4, invalid_tool_calls=0,
+                   prompt_tokens=100, completion_tokens=10, reduction_pct=95.0)
+    (tmp_path / "trials.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    cfg, _, _ = config_rows(tmp_path, resamples=200)
+    by = {r.config: r for r in cfg}
+    assert by["m:A"].index_passes == 2 and by["m:A"].median_added_index_mb == pytest.approx(20.0)
+    assert by["m:E"].median_added_index_mb is None  # failing index fixes are not counted
+    (tmp_path / "h.toml").write_text(
+        '[[comparison]]\nname = "x"\na = "m:A"\nb = "m:E"\nmargin = -0.25\nlevel = 0.9833\n'
+    )
+    hyp = hypothesis_results(tmp_path, tmp_path / "h.toml", resamples=200)
+    assert hyp[0]["level"] == pytest.approx(0.9833)
+    assert "20.0 (n=2)" in render_markdown(cfg, hyp, [], [])
+
+
+def test_fixed_sequence_gate(tmp_path: Path) -> None:
+    rows = []
+    for s in range(6):
+        for prof, status in (("A", "pass"), ("E", "pass"), ("X", "fail")):
+            rows.append(_rec(f"m__{prof}__s{s}__r1", status))
+    for row in rows:
+        row.update(root_cause_correct=True, steps=1, tool_calls=1, invalid_tool_calls=0,
+                   prompt_tokens=1, completion_tokens=1, reduction_pct=None)
+    (tmp_path / "trials.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (tmp_path / "h.toml").write_text(
+        '[[comparison]]\nname = "s1"\nfamily = "F"\nsequence = 1\na = "m:A"\nb = "m:E"\nmargin = -0.25\n'
+        '[[comparison]]\nname = "s2"\nfamily = "F"\nsequence = 2\na = "m:X"\nb = "m:E"\nmargin = -0.25\n'
+        '[[comparison]]\nname = "s3"\nfamily = "F"\nsequence = 3\na = "m:A"\nb = "m:A"\nmargin = -0.25\n'
+    )
+    hyp = {h["name"]: h for h in hypothesis_results(tmp_path, tmp_path / "h.toml", resamples=200)}
+    assert hyp["s1"]["confirmed"] is True
+    assert hyp["s2"]["non_inferior"] is False and hyp["s2"]["confirmed"] is False
+    # s3 holds on its own, but the sequence stopped at s2
+    assert hyp["s3"]["non_inferior"] is True and hyp["s3"]["confirmed"] is False

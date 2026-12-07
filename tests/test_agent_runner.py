@@ -158,6 +158,7 @@ def test_full_trial_with_scripted_model_is_graded(tmp_path: Any) -> None:
     rec = run_trial(runner, scenario, model="fake", profile="A", out_dir=tmp_path,
                     completion_fn=script, cost_fn=lambda r: 0.0)
     assert rec.status == "pass" and rec.root_cause_correct is True, rec
+    assert rec.fix_type == "index" and (rec.added_index_bytes or 0) > 0, rec
     first_tool_result = next(m for m in script.seen[1] if m["role"] == "tool")["content"]
     assert json.loads(first_tool_result)["queries"], first_tool_result[:300]
     lines = (tmp_path / f"{scenario.id}__A.jsonl").read_text().splitlines()
@@ -248,3 +249,12 @@ def test_cost_limit_stops_before_the_request_that_would_cross_it() -> None:
                                 cost_limit_usd=0.35))
     assert out.stop_reason == "cost_limit" and out.steps == 3
     assert out.cost_usd == pytest.approx(0.3) and out.cost_usd <= 0.35
+
+
+def test_trial_record_has_added_index_bytes_field() -> None:
+    from dataclasses import fields
+
+    from pg_diag_mcp.bench.agent_runner import TrialRecord
+
+    f = {x.name: x for x in fields(TrialRecord)}
+    assert "added_index_bytes" in f and f["added_index_bytes"].default is None

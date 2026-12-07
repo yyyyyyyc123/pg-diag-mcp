@@ -1,6 +1,7 @@
 """Benchmark matrix: plan, guard, resume and budget logic behind `scripts/run_matrix.py`.
 
-A matrix is models x profiles x scenarios x K repetitions. The plan is shuffled with a fixed
+A matrix is models x profiles x scenarios x K repetitions, where each model may run its own
+subset of profiles (e.g. a flagship model only on A and E). The whole plan is shuffled with a fixed
 seed (so model, profile and scenario are not confounded with time of day or API drift), written
 to `<out>/plan.json` together with a SHA-256 of the ordered trial list, and executed strictly
 sequentially (DESIGN.md 2.3: trials sharing one PostgreSQL instance must not overlap).
@@ -27,7 +28,7 @@ import json
 import os
 import random
 import subprocess
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -59,20 +60,50 @@ def trial_id(model: str, profile: str, scenario: str, rep: int) -> str:
 def build_plan(
     models: Sequence[str], profiles: Sequence[str], scenarios: Sequence[str], k: int, seed: int,
 ) -> list[PlannedTrial]:
+    """Every model on the same profiles."""
+    if len(set(models)) != len(models):
+        raise MatrixError(f"duplicate models: {list(models)}")
+    return build_plan_by_model({m: profiles for m in models}, scenarios, k, seed)
+
+
+def build_plan_by_model(
+    model_profiles: Mapping[str, Sequence[str]], scenarios: Sequence[str], k: int, seed: int,
+) -> list[PlannedTrial]:
+    """Each model with its own profiles; one plan, shuffled once with `seed`."""
     if k < 1:
         raise MatrixError("k must be >= 1")
-    for name, xs in (("models", models), ("profiles", profiles), ("scenarios", scenarios)):
+    if not model_profiles:
+        raise MatrixError("no models")
+    checks = [("scenarios", scenarios)] + [(f"profiles of {m}", p) for m, p in model_profiles.items()]
+    for name, xs in checks:
         if not xs:
             raise MatrixError(f"no {name}")
         if len(set(xs)) != len(xs):
             raise MatrixError(f"duplicate {name}: {list(xs)}")
     trials = [
         PlannedTrial(trial_id(m, p, s, r), m, p, s, r)
-        for m in sorted(models) for p in sorted(profiles) for s in sorted(scenarios)
-        for r in range(1, k + 1)
+        for m in sorted(model_profiles) for p in sorted(model_profiles[m])
+        for s in sorted(scenarios) for r in range(1, k + 1)
     ]
     random.Random(seed).shuffle(trials)
     return trials
+
+
+def parse_model_profiles(
+    models: Sequence[str], default_profiles: Sequence[str], overrides: Sequence[str],
+) -> dict[str, list[str]]:
+    """`--models m1 m2 --profiles A B C D E --model-profiles m2=A,E` -> {m1: [A..E], m2: [A, E]}."""
+    out = {m: list(default_profiles) for m in models}
+    for item in overrides:
+        name, _, profs = item.partition("=")
+        name = name.strip()
+        if name not in out:
+            raise MatrixError(f"--model-profiles names {name!r}, which is not in --models")
+        chosen = [p.strip() for p in profs.split(",") if p.strip()]
+        if not chosen:
+            raise MatrixError(f"--model-profiles {item!r} lists no profile")
+        out[name] = chosen
+    return out
 
 
 def plan_sha256(plan: Sequence[PlannedTrial]) -> str:

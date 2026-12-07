@@ -168,11 +168,11 @@ class Comparison:
 
 def compare(
     name: str, a_label: str, a: Outcomes, b_label: str, b: Outcomes, *,
-    resamples: int = DEFAULT_RESAMPLES, seed: int = DEFAULT_SEED,
+    resamples: int = DEFAULT_RESAMPLES, seed: int = DEFAULT_SEED, level: float = 0.95,
 ) -> Comparison:
     return Comparison(
         name=name, a=a_label, b=b_label,
-        diff=paired_bootstrap_ci(a, b, resamples=resamples, seed=seed),
+        diff=paired_bootstrap_ci(a, b, resamples=resamples, seed=seed, level=level),
         p_value=paired_sign_flip(a, b),
     )
 

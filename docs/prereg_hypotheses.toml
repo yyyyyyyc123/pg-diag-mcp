@@ -1,62 +1,113 @@
 # Pre-registered comparisons (docs/PREREGISTRATION.md section 4), read by scripts/bench_report.py.
-# a / b are "<registry model name>:<profile>". Holm correction is applied within each family.
-# margin: non-inferiority margin in pass@1 points (a is non-inferior when the lower bound of the
-# paired 95% CI of a - b exceeds the margin).
+# a / b are "<registry model name>:<profile>". Holm correction (on the sign-flip p-values) is
+# applied within each family. margin: non-inferiority margin in pass@1 points (a is non-inferior
+# when the lower bound of the paired CI of a - b exceeds it). level: CI level (default 0.95).
+# sequence: fixed-sequence testing within the family (a step is confirmatory only if it and all
+# earlier steps hold).
 
-# H1 (primary): Profile A beats the single-tool community baseline E, within each model.
+# ------------------------------------------------------------------ H1 (primary): A > E per model
 [[comparison]]
-name = "H1-chat"
+name = "H1-flash-nothink"
 family = "H1"
-a = "deepseek-chat:A"
-b = "deepseek-chat:E"
+a = "deepseek-flash-nothink:A"
+b = "deepseek-flash-nothink:E"
 
 [[comparison]]
-name = "H1-reasoner"
+name = "H1-flash-think"
 family = "H1"
-a = "deepseek-reasoner:A"
-b = "deepseek-reasoner:E"
+a = "deepseek-flash-think:A"
+b = "deepseek-flash-think:E"
 
-# H2 (co-primary, non-inferiority): non-thinking + A vs thinking + E.
 [[comparison]]
-name = "H2"
+name = "H1-v4-pro-think"
+family = "H1"
+a = "deepseek-v4-pro-think:A"
+b = "deepseek-v4-pro-think:E"
+
+# ------------------------------------------------------------------ H2 (co-primary): non-inferiority
+# Fixed sequence H2a -> H2b-think -> H2b-nothink, each at the full 95% level.
+[[comparison]]
+name = "H2a"
 family = "H2"
-a = "deepseek-chat:A"
-b = "deepseek-reasoner:E"
+sequence = 1
+a = "deepseek-flash-nothink:A"
+b = "deepseek-flash-think:E"
 margin = -0.25
 
-# H3-H5 (secondary): single-variable ablations, each model.
 [[comparison]]
-name = "H3-hints-chat"
-family = "ablation"
-a = "deepseek-chat:A"
-b = "deepseek-chat:B"
+name = "H2b-think"
+family = "H2"
+sequence = 2
+a = "deepseek-flash-think:A"
+b = "deepseek-v4-pro-think:E"
+margin = -0.25
 
 [[comparison]]
-name = "H3-hints-reasoner"
-family = "ablation"
-a = "deepseek-reasoner:A"
-b = "deepseek-reasoner:B"
+name = "H2b-nothink"
+family = "H2"
+sequence = 3
+a = "deepseek-flash-nothink:A"
+b = "deepseek-v4-pro-think:E"
+margin = -0.25
+
+# Sensitivity (not confirmatory): the same three with Bonferroni 98.33% intervals.
+[[comparison]]
+name = "H2a-bonferroni"
+family = "H2-sensitivity"
+a = "deepseek-flash-nothink:A"
+b = "deepseek-flash-think:E"
+margin = -0.25
+level = 0.983333
 
 [[comparison]]
-name = "H4-budget-chat"
-family = "ablation"
-a = "deepseek-chat:A"
-b = "deepseek-chat:C"
+name = "H2b-think-bonferroni"
+family = "H2-sensitivity"
+a = "deepseek-flash-think:A"
+b = "deepseek-v4-pro-think:E"
+margin = -0.25
+level = 0.983333
 
 [[comparison]]
-name = "H4-budget-reasoner"
+name = "H2b-nothink-bonferroni"
+family = "H2-sensitivity"
+a = "deepseek-flash-nothink:A"
+b = "deepseek-v4-pro-think:E"
+margin = -0.25
+level = 0.983333
+
+# ------------------------------------------------------------------ H3-H5 (secondary): ablations
+[[comparison]]
+name = "H3-hints-flash-nothink"
 family = "ablation"
-a = "deepseek-reasoner:A"
-b = "deepseek-reasoner:C"
+a = "deepseek-flash-nothink:A"
+b = "deepseek-flash-nothink:B"
 
 [[comparison]]
-name = "H5-coarse-chat"
+name = "H3-hints-flash-think"
 family = "ablation"
-a = "deepseek-chat:A"
-b = "deepseek-chat:D"
+a = "deepseek-flash-think:A"
+b = "deepseek-flash-think:B"
 
 [[comparison]]
-name = "H5-coarse-reasoner"
+name = "H4-budget-flash-nothink"
 family = "ablation"
-a = "deepseek-reasoner:A"
-b = "deepseek-reasoner:D"
+a = "deepseek-flash-nothink:A"
+b = "deepseek-flash-nothink:C"
+
+[[comparison]]
+name = "H4-budget-flash-think"
+family = "ablation"
+a = "deepseek-flash-think:A"
+b = "deepseek-flash-think:C"
+
+[[comparison]]
+name = "H5-coarse-flash-nothink"
+family = "ablation"
+a = "deepseek-flash-nothink:A"
+b = "deepseek-flash-nothink:D"
+
+[[comparison]]
+name = "H5-coarse-flash-think"
+family = "ablation"
+a = "deepseek-flash-think:A"
+b = "deepseek-flash-think:D"

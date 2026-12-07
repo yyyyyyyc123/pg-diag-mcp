@@ -1,0 +1,131 @@
+{
+  "plan_sha256": "d2ea2d566ad020df607f4316cd078160daa201cf7c30ee068d2ff86d8fc33979",
+  "split": "dev",
+  "models": [
+    "deepseek-flash-nothink",
+    "deepseek-flash-think",
+    "deepseek-v4-pro-think"
+  ],
+  "profiles": {
+    "deepseek-flash-nothink": [
+      "A"
+    ],
+    "deepseek-flash-think": [
+      "A"
+    ],
+    "deepseek-v4-pro-think": [
+      "A"
+    ]
+  },
+  "scenarios": [
+    "dev_001_orders_by_user_missing_index"
+  ],
+  "k": 1,
+  "seed": 20261207,
+  "max_steps": 25,
+  "max_cost_usd": 1.0,
+  "system_prompt_sha256": "6037d59edd9ceaa191d2dc88cb2a0b11cfa4d54fb22ace29e01ff2a4762a05b7",
+  "model_specs": {
+    "deepseek-flash-nothink": {
+      "name": "deepseek-flash-nothink",
+      "litellm_model": "deepseek/deepseek-flash",
+      "request_params": {
+        "temperature": 0.0,
+        "extra_body": {
+          "thinking": {
+            "type": "disabled"
+          }
+        }
+      },
+      "reasoning_passback": false,
+      "price": {
+        "key": "deepseek-flash",
+        "input_cache_hit": 0.006,
+        "input_cache_miss": 0.3,
+        "output": 1.2,
+        "currency": "USD",
+        "off_peak_factor": 0.5,
+        "source": "https://api-docs.deepseek.com/quick_start/pricing (peak column)",
+        "retrieved": "2026-12-07"
+      },
+      "notes": "DeepSeek-V4.1-Flash, thinking disabled."
+    },
+    "deepseek-flash-think": {
+      "name": "deepseek-flash-think",
+      "litellm_model": "deepseek/deepseek-flash",
+      "request_params": {
+        "extra_body": {
+          "thinking": {
+            "type": "enabled"
+          },
+          "reasoning_effort": "high"
+        }
+      },
+      "reasoning_passback": true,
+      "price": {
+        "key": "deepseek-flash",
+        "input_cache_hit": 0.006,
+        "input_cache_miss": 0.3,
+        "output": 1.2,
+        "currency": "USD",
+        "off_peak_factor": 0.5,
+        "source": "https://api-docs.deepseek.com/quick_start/pricing (peak column)",
+        "retrieved": "2026-12-07"
+      },
+      "notes": "DeepSeek-V4.1-Flash, thinking enabled, effort high (the provider default)."
+    },
+    "deepseek-v4-pro-think": {
+      "name": "deepseek-v4-pro-think",
+      "litellm_model": "deepseek/deepseek-v4-pro",
+      "request_params": {
+        "extra_body": {
+          "thinking": {
+            "type": "enabled"
+          },
+          "reasoning_effort": "high"
+        }
+      },
+      "reasoning_passback": true,
+      "price": {
+        "key": "deepseek-v4-pro",
+        "input_cache_hit": 0.044,
+        "input_cache_miss": 1.32,
+        "output": 3.96,
+        "currency": "USD",
+        "off_peak_factor": 0.5,
+        "source": "https://api-docs.deepseek.com/quick_start/pricing (peak column)",
+        "retrieved": "2026-12-07"
+      },
+      "notes": "DeepSeek-V4-Pro, thinking enabled, effort high."
+    }
+  },
+  "prereg_tag": null,
+  "trials": [
+    {
+      "trial_id": "deepseek-flash-think__A__dev_001_orders_by_user_missing_index__r1",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "dev_001_orders_by_user_missing_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__dev_001_orders_by_user_missing_index__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "dev_001_orders_by_user_missing_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__dev_001_orders_by_user_missing_index__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "dev_001_orders_by_user_missing_index",
+      "rep": 1
+    }
+  ],
+  "git_at_start": {
+    "commit": "615bde850e985ba64b96016be2913a15f8bb1680",
+    "describe": "m1-freeze-2-g615bde8-dirty",
+    "m1_freeze": "feee5c1c5824880db7d8466756b95a56206024f5"
+  }
+}

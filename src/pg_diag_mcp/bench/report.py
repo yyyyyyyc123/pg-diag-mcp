@@ -12,7 +12,11 @@ Hypotheses come from a TOML file:
     family = "H1"               # Holm correction is applied within a family
     a = "deepseek-chat:A"       # model:profile
     b = "deepseek-chat:E"
-    margin = 0.0                # optional non-inferiority margin (pass@1 points, e.g. -0.15)
+    margin = -0.25              # optional non-inferiority margin (pass@1 points)
+    level = 0.9833              # optional CI level (default 0.95), e.g. Bonferroni for a family
+    sequence = 1                # optional: fixed-sequence (hierarchical) testing within the
+                                # family -- a claim is confirmatory only if it and every earlier
+                                # step of the sequence hold (non-inferior, or CI above 0)
 """
 
 from __future__ import annotations
@@ -80,6 +84,8 @@ class ConfigRow:
     recovery_rate: float | None
     median_steps: float
     median_reduction_pass: float | None
+    index_passes: int  # passing trials whose fix was an index
+    median_added_index_mb: float | None  # over those trials
     tokens_in: int
     tokens_cache_hit: int
     tokens_out: int
@@ -122,6 +128,10 @@ def config_rows(
             median_reduction_pass=(statistics.median(r["reduction_pct"] for r in passes
                                                      if r["reduction_pct"] is not None)
                                    if any(r["reduction_pct"] is not None for r in passes) else None),
+            index_passes=len(idx := [r["added_index_bytes"] for r in passes
+                                     if r.get("fix_type") == "index"
+                                     and r.get("added_index_bytes") is not None]),
+            median_added_index_mb=statistics.median(idx) / 2**20 if idx else None,
             tokens_in=sum(r["prompt_tokens"] for r in recs),
             tokens_cache_hit=sum(r.get("cache_hit_tokens", 0) for r in recs),
             tokens_out=sum(r["completion_tokens"] for r in recs),
@@ -141,27 +151,42 @@ def hypothesis_results(
     spec = tomllib.loads(hypotheses_path.read_text(encoding="utf-8"))
     final = list(final_records(read_records(run_dir / "trials.jsonl")).values())
     outcomes = outcomes_by_config(final)
-    families: dict[str, list[tuple[stats.Comparison, float | None]]] = defaultdict(list)
+    families: dict[str, list[tuple[stats.Comparison, float | None, int | None]]] = defaultdict(list)
     for c in spec.get("comparison", []):
         if c["a"] not in outcomes or c["b"] not in outcomes:
             continue
         a, b = outcomes[c["a"]], outcomes[c["b"]]
         common = sorted(set(a) & set(b))
         cmp_ = stats.compare(c["name"], c["a"], {s: a[s] for s in common}, c["b"],
-                             {s: b[s] for s in common}, resamples=resamples, seed=seed)
-        families[c.get("family", c["name"])].append((cmp_, c.get("margin")))
+                             {s: b[s] for s in common}, resamples=resamples, seed=seed,
+                             level=float(c.get("level", 0.95)))
+        families[c.get("family", c["name"])].append((cmp_, c.get("margin"), c.get("sequence")))
     out = []
     for fam, items in families.items():
-        adjusted = stats.with_holm([c for c, _ in items])
-        for c, (_, margin) in zip(adjusted, items, strict=True):
-            row = {"family": fam, "name": c.name, "a": c.a, "b": c.b,
+        adjusted = stats.with_holm([c for c, _, _ in items])
+        fam_rows = []
+        for c, (_, margin, seq) in zip(adjusted, items, strict=True):
+            row = {"family": fam, "name": c.name, "a": c.a, "b": c.b, "level": c.diff.level,
                    "diff": c.diff.estimate, "ci_low": c.diff.low, "ci_high": c.diff.high,
                    "p": c.p_value, "p_holm": c.p_holm}
             if margin is not None:
                 row["margin"] = margin
                 row["non_inferior"] = c.diff.low > margin
-            out.append(row)
+            if seq is not None:
+                row["sequence"] = int(seq)
+            fam_rows.append(row)
+        seq_rows = sorted((r for r in fam_rows if "sequence" in r), key=lambda r: r["sequence"])
+        gate_open = True
+        for r in seq_rows:
+            holds = r["non_inferior"] if "margin" in r else r["ci_low"] > 0
+            r["confirmed"] = gate_open and holds
+            gate_open = r["confirmed"]
+        out.extend(fam_rows)
     return out
+
+
+def _seq(h: Mapping[str, Any]) -> str:
+    return f"{h['sequence']}: {h['confirmed']}" if "sequence" in h else "—"
 
 
 def _pct(x: float | None) -> str:
@@ -172,8 +197,9 @@ def render_markdown(rows: Sequence[ConfigRow], hyps: Sequence[Mapping[str, Any]]
                     excluded: Sequence[Mapping[str, Any]], retries: Sequence[Mapping[str, Any]]) -> str:
     lines = [
         "| config | n | pass@1 [95% CI] | root cause | unsubmitted | invalid calls | error recovery | "
-        "median steps | median reduction (pass) | tokens in (cache hit) / out (reasoning) | USD (std) | USD actual | USD / pass |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "median steps | median reduction (pass) | median added index MB (index passes) | "
+        "tokens in (cache hit) / out (reasoning) | USD (std) | USD actual | USD / pass |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         ci = r.pass_at_1
@@ -182,17 +208,20 @@ def render_markdown(rows: Sequence[ConfigRow], hyps: Sequence[Mapping[str, Any]]
             f"{_pct(ci.estimate)} [{_pct(ci.low)}, {_pct(ci.high)}] | {_pct(r.root_cause_acc)} | "
             f"{_pct(r.unsubmitted_rate)} | {_pct(r.invalid_call_rate)} | {_pct(r.recovery_rate)} | "
             f"{r.median_steps:g} | {'—' if r.median_reduction_pass is None else f'{r.median_reduction_pass:.1f}%'} | "
+            f"{'—' if r.median_added_index_mb is None else f'{r.median_added_index_mb:.1f} (n={r.index_passes})'} | "
             f"{r.tokens_in:,} ({r.tokens_cache_hit:,}) / {r.tokens_out:,} ({r.tokens_reasoning:,}) | "
             f"{r.usd:.4f} | {r.usd_actual:.4f} | {'—' if r.usd_per_pass is None else f'{r.usd_per_pass:.4f}'} |"
         )
     if hyps:
-        lines += ["", "| family | comparison | a − b pass@1 [95% CI] | p (sign-flip) | p (Holm) | margin | non-inferior |",
-                  "|---|---|---|---|---|---|---|"]
+        lines += ["", "| family | comparison | a − b pass@1 [CI] | p (sign-flip) | p (Holm) | margin | non-inferior | sequence: confirmed |",
+                  "|---|---|---|---|---|---|---|---|"]
         for h in hyps:
             lines.append(
                 f"| {h['family']} | {h['name']}: {h['a']} vs {h['b']} | {_pct(h['diff'])} "
+                f"{h['level']:.2%} "
                 f"[{_pct(h['ci_low'])}, {_pct(h['ci_high'])}] | {h['p']:.4f} | {h['p_holm']:.4f} | "
-                f"{_pct(h.get('margin'))} | {h.get('non_inferior', '—')} |"
+                f"{_pct(h.get('margin'))} | {h.get('non_inferior', '—')} | "
+                f"{_seq(h)} |"
             )
     if excluded:
         lines += ["", "Excluded trials: " + ", ".join(f"{r['trial_id']} ({r['status']})" for r in excluded)]

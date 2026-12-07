@@ -1,10 +1,11 @@
 """Run the M3 benchmark matrix: models x profiles x scenarios x K, sequentially and resumably.
 
 Usage:
-  python scripts/run_matrix.py --models deepseek-chat deepseek-reasoner --profiles A B C D E \\
-      --split dev --scenarios dev_001 --k 1 --max-cost-usd 1 --out results/smoke-<date>
-  python scripts/run_matrix.py ... --split blind --k 3 --max-cost-usd 25 \\
-      --prereg-tag prereg-v1 --out results/m3-blind
+  python scripts/run_matrix.py --models deepseek-flash-nothink deepseek-flash-think \\
+      --profiles A --split dev --scenarios dev_001 --k 1 --max-cost-usd 1 --out results/smoke-<date>
+  python scripts/run_matrix.py --models deepseek-flash-nothink deepseek-flash-think \\
+      deepseek-v4-pro-think --model-profiles deepseek-v4-pro-think=A,E --split blind --k 3 \\
+      --max-cost-usd 25 --prereg-tag prereg-v1 --out results/m3-blind
   python scripts/run_matrix.py ... --plan-only            # print the shuffled plan and exit
 
 Models are names from src/pg_diag_mcp/bench/model_registry.toml (LiteLLM model string, request
@@ -35,12 +36,13 @@ from pg_diag_mcp.bench.agent_runner import (  # noqa: E402
 from pg_diag_mcp.bench.matrix import (  # noqa: E402
     MatrixError,
     budget_allows,
-    build_plan,
+    build_plan_by_model,
     check_blind_allowed,
     check_frozen,
     git_state,
     is_out_of_balance,
     load_env_file,
+    parse_model_profiles,
     pending,
     plan_sha256,
     read_records,
@@ -66,7 +68,10 @@ def _select_scenarios(split: str, wanted: list[str]) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--models", nargs="+", required=True, help="registry names")
-    ap.add_argument("--profiles", nargs="+", default=ALL_PROFILES, choices=ALL_PROFILES)
+    ap.add_argument("--profiles", nargs="+", default=ALL_PROFILES, choices=ALL_PROFILES,
+                    help="profiles for every model (see --model-profiles)")
+    ap.add_argument("--model-profiles", nargs="*", default=[], metavar="MODEL=P,P",
+                    help="per-model profile subset, e.g. deepseek-v4-pro-think=A,E")
     ap.add_argument("--split", default="dev", choices=["dev", "blind"])
     ap.add_argument("--scenarios", nargs="*", default=[])
     ap.add_argument("--k", type=int, default=3)
@@ -91,7 +96,11 @@ def main(argv: list[str] | None = None) -> int:
         if unknown:
             raise MatrixError(f"unknown models {unknown}; registered: {sorted(registry)}")
         scenarios = _select_scenarios(args.split, args.scenarios)
-        plan = build_plan(args.models, args.profiles, scenarios, args.k, args.seed)
+        model_profiles = parse_model_profiles(args.models, args.profiles, args.model_profiles)
+        bad = sorted({p for ps in model_profiles.values() for p in ps} - set(ALL_PROFILES))
+        if bad:
+            raise MatrixError(f"unknown profiles {bad}")
+        plan = build_plan_by_model(model_profiles, scenarios, args.k, args.seed)
         if args.plan_only:
             for t in plan:
                 print(t.trial_id)
@@ -115,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     sha = plan_sha256(plan)
     plan_doc = {
         "plan_sha256": sha, "split": args.split, "models": sorted(args.models),
-        "profiles": sorted(args.profiles), "scenarios": scenarios, "k": args.k, "seed": args.seed,
+        "profiles": {m: sorted(p) for m, p in sorted(model_profiles.items())}, "scenarios": scenarios, "k": args.k, "seed": args.seed,
         "max_steps": args.max_steps, "max_cost_usd": args.max_cost_usd,
         "system_prompt_sha256": system_prompt_sha256(),
         "model_specs": {m: registry[m].describe() for m in sorted(args.models)},
