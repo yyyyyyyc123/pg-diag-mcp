@@ -162,3 +162,89 @@ def test_full_trial_with_scripted_model_is_graded(tmp_path: Any) -> None:
     assert json.loads(first_tool_result)["queries"], first_tool_result[:300]
     lines = (tmp_path / f"{scenario.id}__A.jsonl").read_text().splitlines()
     assert json.loads(lines[0])["type"] == "meta" and json.loads(lines[-1])["type"] == "grade"
+
+
+class _ReasoningScript:
+    """A thinking-mode fake: every response carries reasoning_content; records request kwargs."""
+
+    def __init__(self, responses: list[SimpleNamespace]) -> None:
+        self.responses = list(responses)
+        self.kwargs: list[dict[str, Any]] = []
+
+    async def __call__(self, **kw: Any) -> SimpleNamespace:
+        self.kwargs.append(json.loads(json.dumps(kw)))
+        return self.responses.pop(0)
+
+
+def _think(reasoning: str, *calls: SimpleNamespace, hit: int = 60, miss: int = 40) -> SimpleNamespace:
+    msg = SimpleNamespace(content="", tool_calls=list(calls) or None, reasoning_content=reasoning)
+    usage = SimpleNamespace(prompt_tokens=hit + miss, completion_tokens=30,
+                            prompt_cache_hit_tokens=hit, prompt_cache_miss_tokens=miss,
+                            completion_tokens_details=SimpleNamespace(reasoning_tokens=20))
+    return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="tool_calls")],
+                           usage=usage, model="deepseek-reasoner", system_fingerprint="fp_x")
+
+
+def test_reasoning_content_is_passed_back_verbatim_and_params_come_from_the_model() -> None:
+    from pg_diag_mcp.bench.model_registry import load_registry
+
+    spec = load_registry()["deepseek-reasoner"]
+    script = _ReasoningScript([
+        _think("R1: look at the overview", _call("c1", "db_overview", {})),
+        _think("R2: nothing yet"),  # text-only turn: nudged, reasoning still kept
+        _think("R3: submit", _call("c2", SUBMIT_TOOL_NAME, SUBMISSION)),
+    ])
+    out = asyncio.run(run_agent(
+        model=spec.litellm_model, user_prompt="find it", tools=TOOLS, session=_Session(),
+        completion_fn=script, request_params=spec.request_params, price=spec.price,
+        reasoning_passback=True,
+    ))
+    assert out.submission == SUBMISSION and out.reasoning_steps == 3
+    assert out.reasoning_missing_steps == 0 and out.response_models == ["deepseek-reasoner"]
+    for kw in script.kwargs:
+        assert "temperature" not in kw  # thinking mode ignores it, so it is never sent
+    assistants = [m for m in script.kwargs[2]["messages"] if m["role"] == "assistant"]
+    assert [m["reasoning_content"] for m in assistants] == ["R1: look at the overview", "R2: nothing yet"]
+    assert out.usage.cache_hit_tokens == 180 and out.usage.cache_miss_tokens == 120
+    assert out.usage.reasoning_tokens == 60
+    p = spec.price
+    assert out.cost_usd == pytest.approx(3 * (60 * p.input_cache_hit + 40 * p.input_cache_miss + 30 * p.output) / 1e6)
+    ev = next(e for e in out.events if e["type"] == "model")
+    assert ev["usage"]["cache_miss"] == 40 and ev["reasoning_content"].startswith("R1")
+    assert ev["tariff_period"] in {"peak", "off_peak"} and ev["system_fingerprint"] == "fp_x"
+
+
+def test_lost_reasoning_is_refused_before_the_request() -> None:
+    from pg_diag_mcp.bench.agent_runner import ReasoningPassbackError
+
+    class _Mangling(_ReasoningScript):
+        async def __call__(self, **kw: Any) -> SimpleNamespace:
+            resp = await super().__call__(**kw)
+            for m in kw["messages"]:  # simulate a client that strips the field in place
+                m.pop("reasoning_content", None)
+            return resp
+
+    script = _Mangling([_think("R1", _call("c1", "db_overview", {})), _think("R2")])
+    with pytest.raises(ReasoningPassbackError):
+        asyncio.run(run_agent(model="m", user_prompt="x", tools=TOOLS, session=_Session(),
+                              completion_fn=script, request_params={}, reasoning_passback=True))
+
+
+def test_missing_reasoning_is_counted_for_passback_models() -> None:
+    script = _ReasoningScript([_resp(_call("c1", SUBMIT_TOOL_NAME, SUBMISSION))])
+    out = asyncio.run(run_agent(model="m", user_prompt="x", tools=TOOLS, session=_Session(),
+                                completion_fn=script, request_params={}, reasoning_passback=True))
+    assert out.reasoning_missing_steps == 1
+
+
+def test_cost_limit_stops_before_the_request_that_would_cross_it() -> None:
+    from pg_diag_mcp.bench.model_registry import Price
+
+    price = Price("p", input_cache_hit=0.0, input_cache_miss=1000.0, output=0.0)  # 0.1 USD / step
+    script = _ReasoningScript([_think(f"R{i}", _call(f"c{i}", "db_overview", {}), hit=0, miss=100)
+                               for i in range(10)])
+    out = asyncio.run(run_agent(model="m", user_prompt="x", tools=TOOLS, session=_Session(),
+                                completion_fn=script, request_params={}, price=price,
+                                cost_limit_usd=0.35))
+    assert out.stop_reason == "cost_limit" and out.steps == 3
+    assert out.cost_usd == pytest.approx(0.3) and out.cost_usd <= 0.35

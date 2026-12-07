@@ -1,0 +1,57 @@
+{
+  "configs": [
+    {
+      "config": "deepseek-chat:A",
+      "n": 1,
+      "excluded": 0,
+      "pass_at_1": {
+        "estimate": 1.0,
+        "low": 1.0,
+        "high": 1.0,
+        "level": 0.95
+      },
+      "root_cause_acc": 1.0,
+      "unsubmitted_rate": 0.0,
+      "invalid_call_rate": 0.2222222222222222,
+      "recovery_rate": 1.0,
+      "median_steps": 6,
+      "median_reduction_pass": 99.88,
+      "tokens_in": 40324,
+      "tokens_cache_hit": 32766,
+      "tokens_out": 1204,
+      "tokens_reasoning": 0,
+      "usd": 0.003909,
+      "usd_actual": 0.001954,
+      "usd_per_pass": 0.003909
+    },
+    {
+      "config": "deepseek-reasoner:A",
+      "n": 1,
+      "excluded": 0,
+      "pass_at_1": {
+        "estimate": 1.0,
+        "low": 1.0,
+        "high": 1.0,
+        "level": 0.95
+      },
+      "root_cause_acc": 1.0,
+      "unsubmitted_rate": 0.0,
+      "invalid_call_rate": 0.18181818181818182,
+      "recovery_rate": 1.0,
+      "median_steps": 8,
+      "median_reduction_pass": 99.97,
+      "tokens_in": 68609,
+      "tokens_cache_hit": 56960,
+      "tokens_out": 4115,
+      "tokens_reasoning": 1998,
+      "usd": 0.008774,
+      "usd_actual": 0.004387,
+      "usd_per_pass": 0.008774
+    }
+  ],
+  "hypotheses": [],
+  "excluded": [],
+  "retried_attempts": 0,
+  "resamples": 200,
+  "seed": 20261207
+}

@@ -1,10 +1,11 @@
-"""Dev-set dry-run harness: one model, one ablation profile, one scenario per trial.
+"""Benchmark harness: one model, one ablation profile, one scenario per trial.
 
 Lifecycle of a trial (DESIGN.md 2.3):
 1. `ScenarioRunner.trial` builds the fault state, replays the workload and checks the target ranks #1.
 2. A fresh stdio MCP server process for the profile (A–E) is started on the clone.
 3. The model gets the server's tools plus the harness-injected `submit_diagnosis` and works for
-   at most `max_steps` model turns (temperature 0; default 25, the last one preceded by a
+   at most `max_steps` model turns (request parameters per model from the model registry,
+   e.g. temperature 0 where the model honours it; default 25 turns, the last one preceded by a
    fixed "last turn, submit now" notice). A run that never calls `submit_diagnosis` is
    `unsubmitted` (scored as a failure).
 4. The submission is graded with `grade_submission` on its own fresh clone.
@@ -12,20 +13,27 @@ Lifecycle of a trial (DESIGN.md 2.3):
 Everything is written to one JSONL file per trial (messages, tool calls and outputs, token usage,
 USD cost, grade). The model call goes through LiteLLM (`litellm.acompletion`), so the model is a
 LiteLLM model string such as `deepseek/deepseek-chat`; tests inject a fake `completion_fn`.
+Costs come from the provider's token counts and the locked prices in `model_registry.toml`
+(cache hits / misses / output priced separately), not from LiteLLM's price table.
+
+Frozen at `m1-freeze` (DESIGN.md 4.1) and pinned by `tests/test_frozen_contract.py`:
+SYSTEM_PROMPT, submit_tool_schema(), LAST_TURN_NOTICE and NUDGE_TEXT.
 """
 
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import hashlib
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
 from pg_diag_mcp.bench.grader import grade_submission
+from pg_diag_mcp.bench.model_registry import ModelSpec, Price, TokenUsage, usage_from_response
 from pg_diag_mcp.bench.scenarios import Scenario, ScenarioRunner
 from pg_diag_mcp.models import MAX_RECOMMENDED_INDEXES, RootCauseCategory
 
@@ -35,6 +43,11 @@ LAST_TURN_NOTICE = (
     "This is your last turn. Call submit_diagnosis now with your best diagnosis and fix; "
     "a session that ends without it counts as a failure."
 )
+NUDGE_TEXT = (
+    "Continue with the tools. When you are done, call "
+    "submit_diagnosis; ending without it counts as a failure."
+)
+DEFAULT_REQUEST_PARAMS: Mapping[str, Any] = {"temperature": 0.0}
 # Tool outputs are passed to the model verbatim; this only guards the harness against a
 # runaway payload (Profile E already truncates at 50,000 characters, A-D have budgets).
 MAX_TOOL_OUTPUT_CHARS = 60_000
@@ -149,18 +162,37 @@ class AgentOutcome:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cached_tokens: int = 0
-    cost_usd: float = 0.0
+    cost_usd: float = 0.0  # standard price (the reported figure)
     stop_reason: str = ""
     messages: list[dict[str, Any]] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
+    usage: TokenUsage = field(default_factory=TokenUsage)
+    cost_usd_actual: float = 0.0  # what a time-of-day tariff would have charged
+    response_models: list[str] = field(default_factory=list)
+    reasoning_steps: int = 0  # responses that carried reasoning_content
+    reasoning_missing_steps: int = 0  # passback models only: responses without it
+
+
+def _reasoning_of(msg: Any) -> str | None:
+    reasoning = getattr(msg, "reasoning_content", None)
+    if reasoning is None:
+        psf = getattr(msg, "provider_specific_fields", None) or {}
+        reasoning = psf.get("reasoning_content") if isinstance(psf, Mapping) else None
+    return reasoning if isinstance(reasoning, str) else None
 
 
 def _message_to_dict(msg: Any) -> dict[str, Any]:
-    """LiteLLM Message -> plain dict suitable to send back to the provider."""
+    """LiteLLM Message -> plain dict suitable to send back to the provider.
+
+    Reasoning is kept verbatim: DeepSeek's thinking mode requires `reasoning_content` on every
+    assistant turn of a tool loop, Anthropic-style providers require their thinking blocks."""
     out: dict[str, Any] = {"role": "assistant", "content": getattr(msg, "content", None) or ""}
-    reasoning = getattr(msg, "reasoning_content", None)
+    reasoning = _reasoning_of(msg)
     if reasoning:
         out["reasoning_content"] = reasoning
+    blocks = getattr(msg, "thinking_blocks", None)
+    if blocks:
+        out["thinking_blocks"] = [b if isinstance(b, dict) else dict(b) for b in blocks]
     calls = getattr(msg, "tool_calls", None) or []
     if calls:
         out["tool_calls"] = [
@@ -174,16 +206,16 @@ def _message_to_dict(msg: Any) -> dict[str, Any]:
     return out
 
 
-def _usage(resp: Any) -> tuple[int, int, int]:
-    u = getattr(resp, "usage", None)
-    if u is None:
-        return 0, 0, 0
-    prompt = int(getattr(u, "prompt_tokens", 0) or 0)
-    completion = int(getattr(u, "completion_tokens", 0) or 0)
-    details = getattr(u, "prompt_tokens_details", None)
-    cached = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
-    cached = cached or int(getattr(u, "prompt_cache_hit_tokens", 0) or 0)
-    return prompt, completion, cached
+class ReasoningPassbackError(RuntimeError):
+    """An assistant turn of a reasoning-passback model was about to be sent without its reasoning."""
+
+
+def _check_passback(messages: list[dict[str, Any]], kept: dict[int, str]) -> None:
+    for idx, reasoning in kept.items():
+        if messages[idx].get("reasoning_content") != reasoning:
+            raise ReasoningPassbackError(
+                f"assistant message {idx} lost its reasoning_content before the next request"
+            )
 
 
 async def run_agent(
@@ -195,9 +227,17 @@ async def run_agent(
     completion_fn: CompletionFn,
     cost_fn: Callable[[Any], float] | None = None,
     max_steps: int = DEFAULT_MAX_STEPS,
-    temperature: float = 0.0,
+    request_params: Mapping[str, Any] | None = None,
+    price: Price | None = None,
+    reasoning_passback: bool = False,
+    cost_limit_usd: float | None = None,
 ) -> AgentOutcome:
-    """Model loop. One step = one model response (which may contain several tool calls)."""
+    """Model loop. One step = one model response (which may contain several tool calls).
+
+    `request_params` go to the provider verbatim (default: temperature 0). With `price`, cost is
+    computed from the response's token counts; otherwise `cost_fn` (if any) is used. A run whose
+    standard-price cost reaches `cost_limit_usd` stops with stop_reason `cost_limit`."""
+    params = dict(DEFAULT_REQUEST_PARAMS if request_params is None else request_params)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
@@ -205,41 +245,77 @@ async def run_agent(
     all_tools = tools + [submit_tool_schema()]
     out = AgentOutcome(submission=None, steps=0, tool_calls=0, invalid_tool_calls=0)
     server_tools = {t["function"]["name"] for t in tools}
+    kept_reasoning: dict[int, str] = {}
+    last_step_cost = 0.0
 
     while out.steps < max_steps:
+        # Stop before a request that would probably cross the limit: the next step costs at
+        # least about as much as the last one (the prompt only grows).
+        if cost_limit_usd is not None and out.cost_usd + last_step_cost >= cost_limit_usd:
+            out.stop_reason = "cost_limit"
+            out.messages = messages
+            return out
         out.steps += 1
         if out.steps == max_steps and max_steps > 1:
             # Same notice for every model and profile: unsubmitted runs should reflect a lack of
             # a diagnosis, not a lost count of turns.
             messages.append({"role": "user", "content": LAST_TURN_NOTICE})
             out.events.append({"type": "harness", "content": LAST_TURN_NOTICE})
+        if reasoning_passback:
+            _check_passback(messages, kept_reasoning)
         t0 = time.monotonic()
-        resp = await completion_fn(
-            model=model, messages=messages, tools=all_tools, temperature=temperature
-        )
-        p, c, cached = _usage(resp)
-        out.prompt_tokens += p
-        out.completion_tokens += c
-        out.cached_tokens += cached
-        if cost_fn is not None:
+        started = dt.datetime.now(dt.UTC)
+        resp = await completion_fn(model=model, messages=messages, tools=all_tools, **params)
+        usage = usage_from_response(resp)
+        out.usage = out.usage + usage
+        out.prompt_tokens += usage.prompt_tokens
+        out.completion_tokens += usage.completion_tokens
+        out.cached_tokens += usage.cache_hit_tokens
+        period = price.tariff_period(started) if price is not None else "unknown"
+        step_cost: float | None = None
+        if price is not None:
+            step_cost = price.cost(usage)
+            last_step_cost = step_cost
+            out.cost_usd += step_cost
+            out.cost_usd_actual += price.actual_cost(usage, period)
+        elif cost_fn is not None:
             try:
-                out.cost_usd += float(cost_fn(resp) or 0.0)
+                step_cost = float(cost_fn(resp) or 0.0)
+                last_step_cost = step_cost
+                out.cost_usd += step_cost
+                out.cost_usd_actual += step_cost
             except Exception:  # unknown pricing must not abort a run
                 pass
-        msg = resp.choices[0].message
+        resp_model = str(getattr(resp, "model", "") or "")
+        if resp_model and resp_model not in out.response_models:
+            out.response_models.append(resp_model)
+        choice = resp.choices[0]
+        msg = choice.message
         assistant = _message_to_dict(msg)
         messages.append(assistant)
+        reasoning = assistant.get("reasoning_content")
+        if reasoning:
+            out.reasoning_steps += 1
+            if reasoning_passback:
+                kept_reasoning[len(messages) - 1] = reasoning
+        elif reasoning_passback:
+            out.reasoning_missing_steps += 1
         out.events.append(
             {"type": "model", "step": out.steps, "latency_s": round(time.monotonic() - t0, 2),
-             "usage": {"prompt": p, "completion": c, "cached": cached},
-             "content": assistant.get("content"), "tool_calls": assistant.get("tool_calls", [])}
+             "started_utc": started.isoformat(timespec="seconds"), "tariff_period": period,
+             "response_model": resp_model,
+             "system_fingerprint": getattr(resp, "system_fingerprint", None),
+             "finish_reason": getattr(choice, "finish_reason", None),
+             "usage": {"prompt": usage.prompt_tokens, "completion": usage.completion_tokens,
+                       "cached": usage.cache_hit_tokens, "cache_hit": usage.cache_hit_tokens,
+                       "cache_miss": usage.cache_miss_tokens, "reasoning": usage.reasoning_tokens},
+             "cost_usd": step_cost,
+             "content": assistant.get("content"), "reasoning_content": reasoning,
+             "tool_calls": assistant.get("tool_calls", [])}
         )
         calls = assistant.get("tool_calls") or []
         if not calls:
-            messages.append(
-                {"role": "user", "content": "Continue with the tools. When you are done, call "
-                 "submit_diagnosis; ending without it counts as a failure."}
-            )
+            messages.append({"role": "user", "content": NUDGE_TEXT})
             continue
 
         for call in calls:
@@ -313,7 +389,7 @@ class _McpToolSession:
 
 async def _run_with_mcp(
     command: list[str], *, model: str, user_prompt: str, completion_fn: CompletionFn,
-    cost_fn: Callable[[Any], float] | None, max_steps: int,
+    cost_fn: Callable[[Any], float] | None, max_steps: int, **agent_kw: Any,
 ) -> tuple[list[str], AgentOutcome]:
     from mcp.client.session import ClientSession
     from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -327,7 +403,7 @@ async def _run_with_mcp(
             outcome = await run_agent(
                 model=model, user_prompt=user_prompt, tools=tools,
                 session=_McpToolSession(session), completion_fn=completion_fn,
-                cost_fn=cost_fn, max_steps=max_steps,
+                cost_fn=cost_fn, max_steps=max_steps, **agent_kw,
             )
     return [t["function"]["name"] for t in tools], outcome
 
@@ -352,6 +428,16 @@ class TrialRecord:
     cost_usd: float
     wall_s: float
     reason: str = ""
+    model_name: str = ""  # registry name (model is the LiteLLM string)
+    rep: int = 0
+    trial_id: str = ""
+    cache_hit_tokens: int = 0
+    cache_miss_tokens: int = 0
+    reasoning_tokens: int = 0
+    cost_usd_actual: float = 0.0
+    response_models: list[str] = field(default_factory=list)
+    reasoning_missing_steps: int = 0
+    model_responses: int = 0
 
 
 def run_trial(
@@ -364,29 +450,48 @@ def run_trial(
     max_steps: int = DEFAULT_MAX_STEPS,
     completion_fn: CompletionFn | None = None,
     cost_fn: Callable[[Any], float] | None = None,
+    spec: ModelSpec | None = None,
+    rep: int = 0,
+    trial_id: str = "",
+    log_name: str | None = None,
+    clone_prefix: str = "dry",
+    cost_limit_usd: float | None = None,
+    meta_extra: Mapping[str, Any] | None = None,
 ) -> TrialRecord:
+    """One trial. With `spec` (a registry entry) its LiteLLM model, request parameters, price
+    and reasoning passback are used and `model` is ignored."""
+    if spec is not None:
+        model = spec.litellm_model
     if completion_fn is None:
         import litellm
 
         async def completion_fn(**kw: Any) -> Any:  # noqa: F811
             return await litellm.acompletion(num_retries=3, **kw)
 
-        def cost_fn(resp: Any) -> float:  # noqa: F811
-            return float(litellm.completion_cost(completion_response=resp) or 0.0)
+        if spec is None:
+            def cost_fn(resp: Any) -> float:  # noqa: F811
+                return float(litellm.completion_cost(completion_response=resp) or 0.0)
+
+    agent_kw: dict[str, Any] = {"cost_limit_usd": cost_limit_usd}
+    if spec is not None:
+        agent_kw.update(request_params=spec.request_params, price=spec.price,
+                        reasoning_passback=spec.reasoning_passback)
+    request_params = dict(spec.request_params) if spec is not None else dict(DEFAULT_REQUEST_PARAMS)
 
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
-    log_path = out_dir / f"{scenario.id}__{profile}.jsonl"
+    log_path = out_dir / (log_name or f"{scenario.id}__{profile}.jsonl")
     tool_names: list[str] = []
     outcome: AgentOutcome | None = None
     error = ""
-    with runner.trial(scenario, prefix="dry") as env:
+    with runner.trial(scenario, prefix=clone_prefix) as env:
         try:
             tool_names, outcome = asyncio.run(
                 _run_with_mcp(
                     env.mcp_server_command(profile), model=model,
                     user_prompt=scenario.user_prompt,
                     completion_fn=completion_fn, cost_fn=cost_fn, max_steps=max_steps,
+                    **agent_kw,
                 )
             )
         except Exception as exc:  # recorded, the batch goes on
@@ -397,6 +502,8 @@ def run_trial(
         res = grade_submission(runner, scenario, outcome.submission)
         grade = res.to_dict()
         status, reason = res.status, res.reason
+    elif outcome is not None and outcome.stop_reason == "cost_limit":
+        status, reason = "cost_limit", "run stopped by the cost limit"
     elif outcome is not None:
         status, reason = "unsubmitted", outcome.stop_reason
     else:
@@ -420,12 +527,29 @@ def run_trial(
         cost_usd=round(outcome.cost_usd, 6) if outcome else 0.0,
         wall_s=round(time.monotonic() - t0, 1),
         reason=reason[:500],
+        model_name=spec.name if spec is not None else model,
+        rep=rep,
+        trial_id=trial_id,
+        cache_hit_tokens=outcome.usage.cache_hit_tokens if outcome else 0,
+        cache_miss_tokens=outcome.usage.cache_miss_tokens if outcome else 0,
+        reasoning_tokens=outcome.usage.reasoning_tokens if outcome else 0,
+        cost_usd_actual=round(outcome.cost_usd_actual, 6) if outcome else 0.0,
+        response_models=list(outcome.response_models) if outcome else [],
+        reasoning_missing_steps=outcome.reasoning_missing_steps if outcome else 0,
+        model_responses=sum(e.get("type") == "model" for e in outcome.events) if outcome else 0,
     )
+    meta: dict[str, Any] = {
+        "type": "meta", "model": model, "profile": profile, "scenario": scenario.id,
+        "tools": tool_names, "system_prompt_sha256": system_prompt_sha256(),
+        "max_steps": max_steps, "request_params": request_params,
+        "temperature": request_params.get("temperature"),
+    }
+    if spec is not None:
+        meta["model_spec"] = spec.describe()
+    if meta_extra:
+        meta.update(meta_extra)
     with log_path.open("w", encoding="utf-8") as f:
-        f.write(json.dumps({"type": "meta", "model": model, "profile": profile,
-                            "scenario": scenario.id, "tools": tool_names,
-                            "system_prompt_sha256": system_prompt_sha256(),
-                            "max_steps": max_steps, "temperature": 0.0}) + "\n")
+        f.write(json.dumps(meta, ensure_ascii=False, default=str) + "\n")
         for ev in (outcome.events if outcome else []):
             f.write(json.dumps(ev, ensure_ascii=False, default=str) + "\n")
         f.write(json.dumps({"type": "grade", "grade": grade, "record": asdict(record)},

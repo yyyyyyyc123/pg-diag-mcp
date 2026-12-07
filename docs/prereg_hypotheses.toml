@@ -1,0 +1,62 @@
+# Pre-registered comparisons (docs/PREREGISTRATION.md section 4), read by scripts/bench_report.py.
+# a / b are "<registry model name>:<profile>". Holm correction is applied within each family.
+# margin: non-inferiority margin in pass@1 points (a is non-inferior when the lower bound of the
+# paired 95% CI of a - b exceeds the margin).
+
+# H1 (primary): Profile A beats the single-tool community baseline E, within each model.
+[[comparison]]
+name = "H1-chat"
+family = "H1"
+a = "deepseek-chat:A"
+b = "deepseek-chat:E"
+
+[[comparison]]
+name = "H1-reasoner"
+family = "H1"
+a = "deepseek-reasoner:A"
+b = "deepseek-reasoner:E"
+
+# H2 (co-primary, non-inferiority): non-thinking + A vs thinking + E.
+[[comparison]]
+name = "H2"
+family = "H2"
+a = "deepseek-chat:A"
+b = "deepseek-reasoner:E"
+margin = -0.25
+
+# H3-H5 (secondary): single-variable ablations, each model.
+[[comparison]]
+name = "H3-hints-chat"
+family = "ablation"
+a = "deepseek-chat:A"
+b = "deepseek-chat:B"
+
+[[comparison]]
+name = "H3-hints-reasoner"
+family = "ablation"
+a = "deepseek-reasoner:A"
+b = "deepseek-reasoner:B"
+
+[[comparison]]
+name = "H4-budget-chat"
+family = "ablation"
+a = "deepseek-chat:A"
+b = "deepseek-chat:C"
+
+[[comparison]]
+name = "H4-budget-reasoner"
+family = "ablation"
+a = "deepseek-reasoner:A"
+b = "deepseek-reasoner:C"
+
+[[comparison]]
+name = "H5-coarse-chat"
+family = "ablation"
+a = "deepseek-chat:A"
+b = "deepseek-chat:D"
+
+[[comparison]]
+name = "H5-coarse-reasoner"
+family = "ablation"
+a = "deepseek-reasoner:A"
+b = "deepseek-reasoner:D"

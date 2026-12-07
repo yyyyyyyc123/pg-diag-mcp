@@ -1,0 +1,79 @@
+{
+  "plan_sha256": "341171806b04a6a703176b46375fa6c4e9b27aed00da71e91b0b609aa1accdd3",
+  "split": "dev",
+  "models": [
+    "deepseek-chat",
+    "deepseek-reasoner"
+  ],
+  "profiles": [
+    "A"
+  ],
+  "scenarios": [
+    "dev_001_orders_by_user_missing_index"
+  ],
+  "k": 1,
+  "seed": 20261207,
+  "max_steps": 25,
+  "max_cost_usd": 0.3,
+  "system_prompt_sha256": "6037d59edd9ceaa191d2dc88cb2a0b11cfa4d54fb22ace29e01ff2a4762a05b7",
+  "model_specs": {
+    "deepseek-chat": {
+      "name": "deepseek-chat",
+      "litellm_model": "deepseek/deepseek-chat",
+      "request_params": {
+        "temperature": 0.0
+      },
+      "reasoning_passback": false,
+      "price": {
+        "key": "deepseek-flash",
+        "input_cache_hit": 0.006,
+        "input_cache_miss": 0.3,
+        "output": 1.2,
+        "currency": "USD",
+        "off_peak_factor": 0.5,
+        "source": "https://api-docs.deepseek.com/quick_start/pricing (peak column)",
+        "retrieved": "2026-12-07"
+      },
+      "notes": "Legacy alias (non-thinking mode). The model used for the dev-set dry runs. DeepSeek announced its retirement for 2026-07-24; check /models before use."
+    },
+    "deepseek-reasoner": {
+      "name": "deepseek-reasoner",
+      "litellm_model": "deepseek/deepseek-reasoner",
+      "request_params": {},
+      "reasoning_passback": true,
+      "price": {
+        "key": "deepseek-flash",
+        "input_cache_hit": 0.006,
+        "input_cache_miss": 0.3,
+        "output": 1.2,
+        "currency": "USD",
+        "off_peak_factor": 0.5,
+        "source": "https://api-docs.deepseek.com/quick_start/pricing (peak column)",
+        "retrieved": "2026-12-07"
+      },
+      "notes": "Legacy alias (thinking mode). temperature is ignored in thinking mode and therefore not sent."
+    }
+  },
+  "prereg_tag": null,
+  "trials": [
+    {
+      "trial_id": "deepseek-reasoner__A__dev_001_orders_by_user_missing_index__r1",
+      "model": "deepseek-reasoner",
+      "profile": "A",
+      "scenario": "dev_001_orders_by_user_missing_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-chat__A__dev_001_orders_by_user_missing_index__r1",
+      "model": "deepseek-chat",
+      "profile": "A",
+      "scenario": "dev_001_orders_by_user_missing_index",
+      "rep": 1
+    }
+  ],
+  "git_at_start": {
+    "commit": "13900486117dc69ffd656a57412f6fdf3cc3e57f",
+    "describe": "m1-freeze-1-g1390048-dirty",
+    "m1_freeze": "feee5c1c5824880db7d8466756b95a56206024f5"
+  }
+}

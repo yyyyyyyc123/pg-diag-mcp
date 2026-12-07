@@ -1,0 +1,129 @@
+# Benchmark model registry: request parameters and locked prices per model.
+#
+# Every key under [models] is a name `run_matrix.py --models` accepts. A model entry says
+#   litellm_model   the LiteLLM model string sent to the provider
+#   price           a key under [prices] (USD per 1M tokens, the price the report uses)
+#   request_params  passed verbatim to litellm.acompletion besides model / messages / tools.
+#                   Only parameters the model honours: reasoning models and current Claude
+#                   models reject or ignore `temperature`, so it is set per model, never
+#                   globally.
+#   reasoning_passback  true for models whose API requires the assistant's reasoning to be sent
+#                   back on every later request of a tool loop (DeepSeek thinking mode: the API
+#                   returns 400 otherwise). The harness then refuses to send an assistant turn
+#                   whose reasoning it did not keep, instead of letting a client library fill
+#                   in a placeholder.
+#   notes           free text, copied into every trial log.
+#
+# Prices: `input_cache_hit`, `input_cache_miss`, `output` in USD per 1M tokens. Reasoning tokens
+# are output tokens. A price with `off_peak_factor` < 1 has a time-of-day tariff; the benchmark
+# always REPORTS the standard (peak, i.e. full) price so costs are comparable across run times,
+# and logs which tariff the provider would actually have applied (`tariff_period`).
+# To add a provider: add a [prices.<key>] block with its source and retrieval date, then a
+# [models.<name>] block. Nothing else in the code needs to change.
+
+[prices.deepseek-flash]
+input_cache_hit = 0.006
+input_cache_miss = 0.30
+output = 1.20
+currency = "USD"
+off_peak_factor = 0.5
+# Peak: 01:00-04:00 and 06:00-10:00 UTC, Monday-Friday, excluding Chinese public holidays.
+peak_windows_utc = [[1, 4], [6, 10]]
+peak_weekdays = [0, 1, 2, 3, 4]
+source = "https://api-docs.deepseek.com/quick_start/pricing (peak column)"
+retrieved = "2026-12-07"
+
+[prices.deepseek-v4-pro]
+input_cache_hit = 0.044
+input_cache_miss = 1.32
+output = 3.96
+currency = "USD"
+off_peak_factor = 0.5
+peak_windows_utc = [[1, 4], [6, 10]]
+peak_weekdays = [0, 1, 2, 3, 4]
+source = "https://api-docs.deepseek.com/quick_start/pricing (peak column)"
+retrieved = "2026-12-07"
+
+[prices.claude-opus-5-5]
+input_cache_hit = 0.20
+input_cache_miss = 4.00
+output = 20.00
+currency = "USD"
+source = "Anthropic API pricing (first-party rates); cache writes are billed separately and not modelled here"
+retrieved = "2026-12-07"
+
+[prices.claude-sonnet-5-5]
+input_cache_hit = 0.10
+input_cache_miss = 2.00
+output = 10.00
+currency = "USD"
+source = "Anthropic API pricing (first-party rates); cache writes are billed separately and not modelled here"
+retrieved = "2026-12-07"
+
+[prices.claude-haiku-5-5]
+input_cache_hit = 0.01
+input_cache_miss = 0.10
+output = 0.50
+currency = "USD"
+source = "Anthropic API pricing (prompts up to 100K tokens); cache read rate assumed 10% of input"
+retrieved = "2026-12-07"
+
+# ---------------------------------------------------------------- DeepSeek
+
+[models.deepseek-chat]
+litellm_model = "deepseek/deepseek-chat"
+price = "deepseek-flash"
+request_params = { temperature = 0.0 }
+reasoning_passback = false
+notes = "Legacy alias (non-thinking mode). The model used for the dev-set dry runs. DeepSeek announced its retirement for 2026-07-24; check /models before use."
+
+[models.deepseek-reasoner]
+litellm_model = "deepseek/deepseek-reasoner"
+price = "deepseek-flash"
+request_params = {}
+reasoning_passback = true
+notes = "Legacy alias (thinking mode). temperature is ignored in thinking mode and therefore not sent."
+
+[models.deepseek-flash-nothink]
+litellm_model = "deepseek/deepseek-flash"
+price = "deepseek-flash"
+request_params = { temperature = 0.0, extra_body = { thinking = { type = "disabled" } } }
+reasoning_passback = false
+notes = "DeepSeek-V4.1-Flash, thinking disabled."
+
+[models.deepseek-flash-think]
+litellm_model = "deepseek/deepseek-flash"
+price = "deepseek-flash"
+request_params = { extra_body = { thinking = { type = "enabled" }, reasoning_effort = "high" } }
+reasoning_passback = true
+notes = "DeepSeek-V4.1-Flash, thinking enabled, effort high (the provider default)."
+
+[models.deepseek-v4-pro-think]
+litellm_model = "deepseek/deepseek-v4-pro"
+price = "deepseek-v4-pro"
+request_params = { extra_body = { thinking = { type = "enabled" }, reasoning_effort = "high" } }
+reasoning_passback = true
+notes = "DeepSeek-V4-Pro, thinking enabled, effort high."
+
+# ---------------------------------------------------------------- Anthropic (examples, not run here)
+
+[models.claude-opus-5-5]
+litellm_model = "anthropic/claude-opus-5-5"
+price = "claude-opus-5-5"
+request_params = { reasoning_effort = "medium" }
+reasoning_passback = false
+notes = "No temperature: the API rejects sampling parameters on this model. Thinking cannot be disabled; effort is the control."
+
+[models.claude-sonnet-5-5]
+litellm_model = "anthropic/claude-sonnet-5-5"
+price = "claude-sonnet-5-5"
+request_params = { reasoning_effort = "medium" }
+reasoning_passback = false
+notes = "No temperature (non-default sampling values are rejected)."
+
+[models.claude-haiku-5-5]
+litellm_model = "anthropic/claude-haiku-5-5"
+price = "claude-haiku-5-5"
+request_params = { reasoning_effort = "medium" }
+reasoning_passback = false
+notes = "No temperature (non-default sampling values are rejected)."
