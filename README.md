@@ -1,5 +1,7 @@
 # pg-diag-mcp
 
+English | [简体中文](README.zh-CN.md)
+
 **Agent-ergonomic PostgreSQL slow-query diagnostic MCP Server + Multi-Model Tool-Design Ablation Benchmark.**
 
 > Can a fast, inexpensive model armed with well-designed coarse-grained diagnostic tools outperform a frontier model given only raw `execute_sql`?
@@ -195,6 +197,9 @@ cp .env.example .env   # add your provider key
 .venv/bin/python scripts/run_matrix.py --models deepseek-flash-nothink deepseek-flash-think \
     deepseek-v4-pro-think --model-profiles deepseek-v4-pro-think=A,E --split blind --k 3 \
     --max-cost-usd 25 --prereg-tag prereg-v1 --env-file .env --out results/m3-blind-rerun
+# Regenerate the committed report and charts (extract the trajectories first: the
+# error-recovery column reads them)
+(cd results/m3-blind && tar -xJf trials-and-runlog.tar.xz)
 .venv/bin/python scripts/bench_report.py results/m3-blind --hypotheses docs/prereg_hypotheses.toml
 .venv/bin/python scripts/make_charts.py results/m3-blind --out docs/assets
 ```

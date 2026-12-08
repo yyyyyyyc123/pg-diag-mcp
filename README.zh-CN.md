@@ -1,0 +1,134 @@
+# pg-diag-mcp
+
+[English](README.md) | 简体中文
+
+**面向 AI Agent 设计的 PostgreSQL 慢查询诊断 MCP Server，以及一个多模型“工具设计消融”基准测试。**
+
+> 核心问题：一个又快又便宜的模型，配上精心设计的粗粒度诊断工具，能否胜过只拿到原始 `execute_sql` 的旗舰模型？
+
+完整的架构、M0–M3 实验设计、安全约束与统计方法见 [`docs/DESIGN.md`](docs/DESIGN.md)（英文）。本文是英文 README 的精简中文版；数字与结论以英文版和 [`results/m3-blind/`](results/m3-blind/) 中的原始数据为准。
+
+## 主要特性
+
+- **7 个粗粒度、有输出预算的工具**：`db_overview`、`find_slow_queries`、`get_query_context`、`explain_query`、`inspect_table`、`simulate_indexes`、`compare_queries`。工具负责拼接系统目录、清理执行计划噪声，根因推理留给模型。
+- **确定性的倾斜感知采样 `auto_sample`**：`explain_query(..., auto_sample=True)` 从 `pg_stats` 中按高频值（`most_common_vals`）和低频值（直方图中的非 MCV 值）确定性地选取参数，标注不同参数下计划是否分歧；无法把参数唯一映射到列时（如 `LIMIT $1`、`func($1)`、`IN (...)`）回退到 `EXPLAIN (GENERIC_PLAN)`。
+- **两层只读安全**：专用只读角色（`pg_read_all_data` + `pg_read_all_stats`）+ 基于 `sqlglot` 语法树的单语句与可写 CTE 拦截。从不执行 DDL 或维护命令。
+- **确定性的“假设验证”**：`simulate_indexes` 在同一连接内用 `hypopg` 建虚拟索引（最多 3 个，记录新增索引大小）；`compare_queries` 在只读 `REPEATABLE READ` 事务中比较 `BUFFERS` 与结果多重集是否等价（浮点容差）。
+- **可复现的基准设施**：按 digest 固定的 PostgreSQL `18.7` + 源码编译的 `hypopg 1.4.3`；模板库只做 `VACUUM (FREEZE)`，规划器统计信息通过 PG18 的 `pg_restore_*_stats` 导入（不做采样式 `ANALYZE`）；每次试验克隆一份新库（约 0.7 秒）→ 场景布置 → 以 `bench_app` 回放负载 → 启动全新的 MCP Server 进程。
+
+## 消融档位（A–E，每档只改一个变量）
+
+| 档位 | 内容 |
+|---|---|
+| **A 完整** | 7 个粗粒度工具 + 结构化错误 `{error_code, message, hint, next_action}` + 字符预算与分页 |
+| **B 去提示** | 同 A，但错误中去掉 `hint` 与 `next_action` |
+| **C 去预算** | 同 A，但关闭输出截断与分页上限 |
+| **D 细粒度** | 错误、预算与描述同 A，但拆成 13 个细粒度工具 |
+| **E 原始 SQL** | 仿照社区常见 PostgreSQL MCP Server，只提供一个只读 `execute_sql` 工具（输出 50,000 字符兜底截断） |
+
+评测时 `submit_diagnosis` 由评测框架注入，不属于任何 MCP Server；用满 `max_steps` 仍未提交记为失败，并单独统计 `unsubmitted_rate`。评分先在隔离的克隆库上执行提交的修复语句，测量缓冲区（或行数）的降幅、新增索引大小或结果等价性；其次核对 8 类 `root_cause` 枚举（缺失/欠佳索引、不可走索引的谓词、统计信息过期、膨胀、连接/子查询欠佳、排序/内存溢出、配置瓶颈、其他）。
+
+## 快速开始（MCP Server）
+
+```bash
+# 启动基准用 PostgreSQL 18（含只读角色 mcp_readonly、hypopg、pg_stat_statements、pgstattuple）
+docker compose up -d
+# 以只读角色、stdio 方式运行 Server
+uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/bench_template"
+```
+
+- **Claude Desktop / Claude Code / Cursor** 的接入配置：[`examples/mcp/`](examples/mcp/)
+- 环境变量模板：[`.env.example`](.env.example)（复制为 `.env`，该文件已被 git 忽略）
+- 常用参数：`--profile A..E`、`--statement-timeout-ms`、`--transport stdio|sse|streamable-http`
+
+## 基准测试结论（M3，预注册）
+
+> **对核心问题的简短回答：在本基准上，没有。** 把 DeepSeek 模型的工具从单个 `execute_sql`（E 档）换成 7 工具的 A 档，**没有**提高任何模型的 pass@1；两种 `deepseek-flash` 配置反而是原始 SQL 基线得分更高（差异不显著）。工具带来的是**效率**：同样的通过率，步数和 token 少得多。实验设计、假设与分析方法在开跑前已锁定（[`docs/PREREGISTRATION.md`](docs/PREREGISTRATION.md)，标签 `prereg-v1`）；全部 360 次试验、轨迹与偏离记录见 [`results/m3-blind/`](results/m3-blind/)。
+
+**设置。** 10 道在工具冻结（标签 `m1-freeze`）之后才编写的盲测场景 × 每个配置 3 次。`deepseek-flash`（不思考 / 思考）跑全部 5 个档位，`deepseek-v4-pro`（思考）只跑 A 和 E：共 360 次试验，每次最多 25 步，DeepSeek 官方 API，按标准价计 **$9.40**（实际错峰扣费 $4.70）。提交的修复在新克隆库上执行后达到场景的降幅阈值、且修复类型被允许，才算通过。
+
+![各模型与档位的 pass@1 及 95% 置信区间](docs/assets/m3-pass-at-1.svg)
+
+| 配置 | A 完整 | B 去提示 | C 去预算 | D 细粒度 | E 原始 SQL |
+|---|---|---|---|---|---|
+| flash，不思考 | 53.3% | 50.0% | 73.3% | 56.7% | 76.7% |
+| flash，思考 | 76.7% | 80.0% | 80.0% | 80.0% | 90.0% |
+| v4-pro，思考 | 80.0% | — | — | — | 76.7% |
+
+**预注册检验**（在 10 道题上配对；两阶段整群 bootstrap 置信区间，精确符号翻转检验）：
+
+| 假设 | a − b 的 pass@1 差 [95% CI] | p（Holm 校正） | 结果 |
+|---|---|---|---|
+| H1 A > E，flash 不思考 | −23.3 [−56.7, +10.0] | 0.75 | 不成立 |
+| H1 A > E，flash 思考 | −13.3 [−36.7, 0.0] | 1.00 | 不成立 |
+| H1 A > E，v4-pro 思考 | +3.3 [−10.0, +20.0] | 1.00 | 不成立 |
+| H2a flash 不思考 A 不劣于 flash 思考 E（界值 −25） | −36.7 [−66.7, −10.0] | — | 不成立，固定顺序检验在此终止 |
+| H2b flash 思考 A 不劣于 v4-pro 思考 E | 0.0 [−13.3, +13.3] | — | 非劣效，但**仅为探索性结论**（H2a 已先失败） |
+| H2b flash 不思考 A 不劣于 v4-pro 思考 E | −23.3 [−53.3, +6.7] | — | 不成立 |
+| H3–H5 消融（6 项） | 最大：不思考 A − C −20.0 [−43.3, −3.3] | ≥ 0.75 | 均不显著 |
+
+只有 10 道题时，本设计只能检出约 30 个百分点以上的差异（开跑前已模拟），所以“不显著”不等于“没有差别”；但 flash 模型的方向与 H1 相反。
+
+![成本、步数与 pass@1](docs/assets/m3-cost-efficiency.svg)
+
+**工具真正带来的收益：成本与步数。**
+
+- flash 思考 + A 档与 v4-pro 思考 + E 档打平（都是 76.7%，即 H2b-think 比较），**每次通过的成本只有后者的 1/7.7**（$0.020 对 $0.154），**中位步数 8 对 25**；v4-pro 在 E 档有 17/30 场用满了 25 步。
+- 对 v4-pro 自身，A 对 E：未提交率 0% 对 10%，**总成本低 33%**（$2.38 对 $3.53），pass@1 相近（80.0% 对 76.7%）。
+- E 档对每个模型都是最耗 token 的档位（flash 思考 E 输入 7.4M token，A 档 2.9M），但对便宜模型而言，它的通过率让每次通过的成本仍然不高。
+- 思考模式在每个档位上都提升了 flash（+6.7 到 +30 个百分点）：思考版在 blind_007、blind_008、blind_010 上所有档位都是 3/3，不思考版视档位在 0/3 到 3/3 之间。
+
+![各盲测场景的通过次数](docs/assets/m3-scenarios.svg)
+
+整体结果主要由两道题决定。
+
+### blind_005：统计信息从未见过的新支付渠道
+
+上次 `ANALYZE` 之后，`payments` 表新增了 20 万行新渠道 `'klarna'` 的数据；渠道列的 MCV 列表里仍只有四个老渠道，于是 `provider = 'klarna'` 被估成约 1 行，报表查询用嵌套循环对 `orders` 探查了 20 万次。正确修复是 `ANALYZE payments`；加索引改变不了这个估算（也是预注册的反例修复）。
+
+- **A–D 档 27 场全部失败；E 档 9 场通过 6 场。** E 档每一场都用一句 `SELECT provider, count(*) FROM payments GROUP BY 1` 找到了新值（9/9 看到 `'klarna'`）；A–D 档的工具输出里从未出现过 `'klarna'`（0/27），27 场中有 26 场提交了索引（其中 24 个是带 `INCLUDE` 的覆盖索引）。
+- A–D 档的工具只返回执行计划、统计信息与元数据，从不返回查询结果行：唯一一场写了 `GROUP BY provider` 的 A–D 试验，通过 `explain_query` 拿回的也只是计划。`pg_stat_statements` 会把字面量归一化掉；`explain_query(auto_sample=True)`（27 场中 18 场用过）的取值又来自同一份过时的 `pg_stats`：它取了 `'paypal'`（高频值）和 `'stripe'`（直方图值），并报告 `plans_differ: false`，让过时的估算看起来像被验证过。
+- 工具其实发出过警告：27 场中有 19 场的 `inspect_table(payments)` 返回了 `stats_potentially_stale: true`（分析后改动 20 万行，占表的 40%）。但模型更相信执行计划这类证据，以及 `simulate_indexes` 给出的成本下降——而后者同样建立在错误的估算之上。
+
+**设计启示。** 采样辅助工具不能只从它本该检验的那份统计信息里取样。当某表统计被标记为过时时，`auto_sample` 应说明其取值来自这份统计，并提供一个有上限的**分布探针**：返回过滤列的真实 top-N 取值及计数（`TABLESAMPLE` 或带 `LIMIT` 的 `GROUP BY`，受语句超时约束），让不在 `most_common_vals` 中的值显现出来；`simulate_indexes` 也应带上同样的警告，因为它的成本比较继承了这个估算。
+
+### blind_009：数据库级别的 `work_mem = 64kB`
+
+有人用 `ALTER DATABASE … SET work_mem = '64kB'` 限制了内存；风控查询中位于 `OR` 内的 `IN (子查询)` 无法再做哈希，只能对该商户的每一笔订单重扫一遍。预注册允许的修复类型是 `config`（`SET work_mem = '16MB'`、`RESET work_mem`）：加索引或改写查询只能为这一条查询绕开问题，整个数据库的哈希与排序仍然内存不足。
+
+- **36 场全部失败，所有配置、所有档位都是 0 分。** 28 场提交索引、8 场提交改写（5 个 `EXISTS`、2 个 `UNION`、1 个其他）；评分器在执行前就因修复类型不被允许而拒绝了它们，所以无法知道这些修复实际能降低多少。更说明问题的是：**没有一场把根因判断为 `configuration_bottleneck`**（28 场判为索引、7 场连接/子查询、1 场不可走索引的谓词）。
+- 信号其实摆在眼前：A–D 档 27 场全都在工具输出里看到了 `"work_mem": "64kB"`（`db_overview`、`explain_query`、`simulate_indexes`、`get_query_context`），E 档只有 2/9。但 `db_overview` 只把它当作关键设置中的一个普通值列出；专门说明“哪些设置偏离默认值、在哪一层设置”的 `non_default_planner_settings` 只扫描 `Query Tuning` 类参数，因而漏掉了属于 *Resource Usage / Memory* 类、`source = database` 的 `work_mem`。
+
+**设计启示。** 应报告所有与规划相关类别（包括内存类）中的非默认设置及其 `source`，并让 `explain_query` 把未哈希的 `SubPlan` / `Materialize` 重扫与它所需的 `work_mem` 关联起来。这道题是对诊断能力的公平检验——无论修复类型规则如何，根因判断本身都错了；但它只是一道题，会让所有配置同样损失 10 个百分点。
+
+**局限。** 只涉及一个模型厂商、10 道题、每配置 3 次；工具是在开发集上用 `deepseek-chat`（现由不思考的 `deepseek-flash` 提供服务）调出来的，本应偏向 A 档而不是 E 档。运行期间的一次服务商中断耗尽了 149 场试验的重跑次数，这些试验用 `--max-retries 4` 重跑，这是已披露的偏离（[`results/m3-blind/DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md)）。工具代码冻结在 `m1-freeze`，上面的设计启示针对未来的工具版本，没有用于本次结果。
+
+## 复现
+
+```bash
+uv sync --extra bench --extra dev
+docker compose up -d && .venv/bin/python scripts/seed_ecommerce.py
+cp .env.example .env   # 填入你的模型 API 密钥
+# 重新跑一遍盲测（必须从 prereg-v1 标签的干净检出开始）
+.venv/bin/python scripts/run_matrix.py --models deepseek-flash-nothink deepseek-flash-think \
+    deepseek-v4-pro-think --model-profiles deepseek-v4-pro-think=A,E --split blind --k 3 \
+    --max-cost-usd 25 --prereg-tag prereg-v1 --env-file .env --out results/m3-blind-rerun
+# 由已提交的结果重新生成报告与图表（先解压轨迹归档，错误恢复率一列要读取轨迹）
+(cd results/m3-blind && tar -xJf trials-and-runlog.tar.xz)
+.venv/bin/python scripts/bench_report.py results/m3-blind --hypotheses docs/prereg_hypotheses.toml
+.venv/bin/python scripts/make_charts.py results/m3-blind --out docs/assets
+```
+
+接入其他模型：在 `src/pg_diag_mcp/bench/model_registry.toml` 中新增一项（LiteLLM 模型名、请求参数、价格）。`run_matrix.py --max-consecutive-errors`（默认 3）会在服务商中断时自动暂停，用同一条命令即可续跑。
+
+## 里程碑
+
+- [x] **M0**：设计文档、仓库骨架、固定版本的 PG 18.7 + `hypopg` Docker 环境、确定性电商数据生成器、PG18 统计信息导入导出、模板克隆管理。
+- [x] **M1**：7 个诊断工具、两层只读安全沙箱、A–E 消融档位、单元测试。
+- [x] **M2**：场景运行器、确定性评分器、Agent 测试框架；22 道可自验证场景（12 道开发集、10 道在 `m1-freeze` 之后独立编写的盲测集）。
+- [x] **M3**：预注册锁定于标签 `prereg-v1`；多模型 LiteLLM 矩阵运行器（可续跑、有预算上限、DeepSeek 缓存命中与错峰计费）；整群 bootstrap 置信区间与精确符号翻转检验；360 次盲测试验，标准价 $9.40。
+- [x] **M4**：确定性 SVG 图表、基准结论与 blind_005 / blind_009 机制复盘、M3 中断后的测试框架加固、开源发布配套（MIT 许可、`.env.example`、三种 MCP 客户端配置示例）。仓库公开后仍需维护者完成：演示录屏、提交到 MCP 目录。
+
+## 许可
+
+[MIT](LICENSE)
