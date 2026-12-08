@@ -18,6 +18,9 @@ snapshots/
 logs/
 results/*.jsonl
 !results/.gitkeep
+# M3 raw trajectories and run log: committed as results/m3-blind/trials-and-runlog.tar.xz
+results/m3-blind/trials/
+results/m3-blind/run.log
 
 # OS
 .DS_Store

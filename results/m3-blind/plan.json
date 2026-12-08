@@ -1,0 +1,2648 @@
+{
+  "plan_sha256": "3024db65c879875bf53e163cded805bc203ef5476ac311d7c9052d712f8640db",
+  "split": "blind",
+  "models": [
+    "deepseek-flash-nothink",
+    "deepseek-flash-think",
+    "deepseek-v4-pro-think"
+  ],
+  "profiles": {
+    "deepseek-flash-nothink": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E"
+    ],
+    "deepseek-flash-think": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E"
+    ],
+    "deepseek-v4-pro-think": [
+      "A",
+      "E"
+    ]
+  },
+  "scenarios": [
+    "blind_001_product_sales_history_misordered_index",
+    "blind_002_payment_webhook_c_collation_index",
+    "blind_003_login_lookup_lower_email",
+    "blind_004_order_lines_numeric_parameter_cast",
+    "blind_005_new_payment_provider_missing_from_stats",
+    "blind_006_payments_paid_at_index_bloat",
+    "blind_007_dead_stock_not_in_subplan",
+    "blind_008_customer_payments_materialized_cte",
+    "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+    "blind_010_status_stats_dropped_by_column_migration"
+  ],
+  "k": 3,
+  "seed": 20261207,
+  "max_steps": 25,
+  "max_cost_usd": 25.0,
+  "system_prompt_sha256": "6037d59edd9ceaa191d2dc88cb2a0b11cfa4d54fb22ace29e01ff2a4762a05b7",
+  "model_specs": {
+    "deepseek-flash-nothink": {
+      "name": "deepseek-flash-nothink",
+      "litellm_model": "deepseek/deepseek-flash",
+      "request_params": {
+        "temperature": 0.0,
+        "extra_body": {
+          "thinking": {
+            "type": "disabled"
+          }
+        }
+      },
+      "reasoning_passback": false,
+      "price": {
+        "key": "deepseek-flash",
+        "input_cache_hit": 0.006,
+        "input_cache_miss": 0.3,
+        "output": 1.2,
+        "currency": "USD",
+        "off_peak_factor": 0.5,
+        "source": "https://api-docs.deepseek.com/quick_start/pricing (peak column)",
+        "retrieved": "2026-12-07"
+      },
+      "notes": "DeepSeek-V4.1-Flash, thinking disabled."
+    },
+    "deepseek-flash-think": {
+      "name": "deepseek-flash-think",
+      "litellm_model": "deepseek/deepseek-flash",
+      "request_params": {
+        "extra_body": {
+          "thinking": {
+            "type": "enabled"
+          },
+          "reasoning_effort": "high"
+        }
+      },
+      "reasoning_passback": true,
+      "price": {
+        "key": "deepseek-flash",
+        "input_cache_hit": 0.006,
+        "input_cache_miss": 0.3,
+        "output": 1.2,
+        "currency": "USD",
+        "off_peak_factor": 0.5,
+        "source": "https://api-docs.deepseek.com/quick_start/pricing (peak column)",
+        "retrieved": "2026-12-07"
+      },
+      "notes": "DeepSeek-V4.1-Flash, thinking enabled, effort high (the provider default)."
+    },
+    "deepseek-v4-pro-think": {
+      "name": "deepseek-v4-pro-think",
+      "litellm_model": "deepseek/deepseek-v4-pro",
+      "request_params": {
+        "extra_body": {
+          "thinking": {
+            "type": "enabled"
+          },
+          "reasoning_effort": "high"
+        }
+      },
+      "reasoning_passback": true,
+      "price": {
+        "key": "deepseek-v4-pro",
+        "input_cache_hit": 0.044,
+        "input_cache_miss": 1.32,
+        "output": 3.96,
+        "currency": "USD",
+        "off_peak_factor": 0.5,
+        "source": "https://api-docs.deepseek.com/quick_start/pricing (peak column)",
+        "retrieved": "2026-12-07"
+      },
+      "notes": "DeepSeek-V4-Pro, thinking enabled, effort high."
+    }
+  },
+  "prereg_tag": "prereg-v1",
+  "trials": [
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_003_login_lookup_lower_email__r2",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_006_payments_paid_at_index_bloat__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_007_dead_stock_not_in_subplan__r3",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_001_product_sales_history_misordered_index__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_003_login_lookup_lower_email__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_008_customer_payments_materialized_cte__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_003_login_lookup_lower_email__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_003_login_lookup_lower_email",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_010_status_stats_dropped_by_column_migration__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_008_customer_payments_materialized_cte__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__D__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-flash-think",
+      "profile": "D",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__E__blind_001_product_sales_history_misordered_index__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "E",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_006_payments_paid_at_index_bloat__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__C__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-flash-think",
+      "profile": "C",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__B__blind_010_status_stats_dropped_by_column_migration__r1",
+      "model": "deepseek-flash-think",
+      "profile": "B",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_002_payment_webhook_c_collation_index__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "D",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__E__blind_002_payment_webhook_c_collation_index__r2",
+      "model": "deepseek-flash-think",
+      "profile": "E",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_006_payments_paid_at_index_bloat__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_006_payments_paid_at_index_bloat",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_010_status_stats_dropped_by_column_migration__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_010_status_stats_dropped_by_column_migration",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__A__blind_004_order_lines_numeric_parameter_cast__r2",
+      "model": "deepseek-v4-pro-think",
+      "profile": "A",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_004_order_lines_numeric_parameter_cast__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__A__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "A",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_005_new_payment_provider_missing_from_stats__r1",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_002_payment_webhook_c_collation_index__r1",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_002_payment_webhook_c_collation_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_004_order_lines_numeric_parameter_cast__r1",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_004_order_lines_numeric_parameter_cast",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-think__A__blind_007_dead_stock_not_in_subplan__r1",
+      "model": "deepseek-flash-think",
+      "profile": "A",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-v4-pro-think__E__blind_001_product_sales_history_misordered_index__r1",
+      "model": "deepseek-v4-pro-think",
+      "profile": "E",
+      "scenario": "blind_001_product_sales_history_misordered_index",
+      "rep": 1
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_005_new_payment_provider_missing_from_stats__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_005_new_payment_provider_missing_from_stats__r3",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_005_new_payment_provider_missing_from_stats",
+      "rep": 3
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__B__blind_008_customer_payments_materialized_cte__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "B",
+      "scenario": "blind_008_customer_payments_materialized_cte",
+      "rep": 2
+    },
+    {
+      "trial_id": "deepseek-flash-nothink__C__blind_007_dead_stock_not_in_subplan__r2",
+      "model": "deepseek-flash-nothink",
+      "profile": "C",
+      "scenario": "blind_007_dead_stock_not_in_subplan",
+      "rep": 2
+    }
+  ],
+  "git_at_start": {
+    "commit": "4c751f2eed2c589d2dae8726622c2515aa180347",
+    "describe": "prereg-v1",
+    "m1_freeze": "feee5c1c5824880db7d8466756b95a56206024f5"
+  }
+}
