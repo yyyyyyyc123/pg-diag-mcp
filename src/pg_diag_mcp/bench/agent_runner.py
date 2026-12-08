@@ -26,6 +26,7 @@ import asyncio
 import datetime as dt
 import hashlib
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -408,6 +409,48 @@ async def _run_with_mcp(
     return [t["function"]["name"] for t in tools], outcome
 
 
+_SECRET_RE = re.compile(r"(sk-|Bearer\s+)[A-Za-z0-9_\-]{8,}")
+_REASON_MAX = 600
+
+
+def _leaf_exceptions(exc: BaseException) -> list[BaseException]:
+    """The leaves of a (possibly nested) exception group; `exc` itself otherwise."""
+    if isinstance(exc, BaseExceptionGroup):
+        return [leaf for sub in exc.exceptions for leaf in _leaf_exceptions(sub)]
+    return [exc]
+
+
+def _status_code(exc: BaseException) -> int | None:
+    """HTTP status of a provider error: LiteLLM / OpenAI-style `status_code`, or an httpx
+    `response`, also on the exception it was raised from."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        code = getattr(cur, "status_code", None)
+        if code is None:
+            code = getattr(getattr(cur, "response", None), "status_code", None)
+        if isinstance(code, int):
+            return code
+        cur = cur.__cause__ or cur.__context__
+    return None
+
+
+def describe_exception(exc: BaseException) -> str:
+    """One-line reason for a `harness_error`: the innermost exception(s) of an exception group
+    (anyio / MCP task groups wrap the provider error), with the HTTP status when there is one,
+    e.g. `RateLimitError (HTTP 429): ... [in ExceptionGroup]`. Secrets are masked."""
+    parts = []
+    for leaf in _leaf_exceptions(exc):
+        code = _status_code(leaf)
+        parts.append(f"{type(leaf).__name__}{f' (HTTP {code})' if code is not None else ''}: {leaf}")
+    text = " | ".join(parts)
+    if isinstance(exc, BaseExceptionGroup):
+        text += f" [in {type(exc).__name__}]"
+    text = _SECRET_RE.sub(lambda m: m.group(1) + "***", " ".join(text.split()))
+    return text if len(text) <= _REASON_MAX else text[:_REASON_MAX - 1] + "…"
+
+
 @dataclass
 class TrialRecord:
     model: str
@@ -496,7 +539,7 @@ def run_trial(
                 )
             )
         except Exception as exc:  # recorded, the batch goes on
-            error = f"{type(exc).__name__}: {exc}"
+            error = describe_exception(exc)
 
     grade: dict[str, Any] | None = None
     if outcome is not None and outcome.submission is not None:

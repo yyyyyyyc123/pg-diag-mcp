@@ -258,3 +258,48 @@ def test_trial_record_has_added_index_bytes_field() -> None:
 
     f = {x.name: x for x in fields(TrialRecord)}
     assert "added_index_bytes" in f and f["added_index_bytes"].default is None
+
+
+def test_describe_exception_unwraps_groups_and_keeps_the_http_status() -> None:
+    from pg_diag_mcp.bench.agent_runner import describe_exception
+
+    class ProviderError(Exception):
+        def __init__(self, msg: str, status_code: int) -> None:
+            super().__init__(msg)
+            self.status_code = status_code
+
+    inner = ProviderError("DeepseekException - Insufficient Balance", 402)
+    group = ExceptionGroup("unhandled errors in a TaskGroup", [ExceptionGroup("nested", [inner])])
+    text = describe_exception(group)
+    assert text.startswith("ProviderError (HTTP 402): DeepseekException - Insufficient Balance")
+    assert text.endswith("[in ExceptionGroup]")
+    assert "TaskGroup" not in text
+
+    # the status of the exception a wrapper was raised from is found too
+    try:
+        try:
+            raise ProviderError("overloaded", 503)
+        except ProviderError as exc:
+            raise RuntimeError("completion failed") from exc
+    except RuntimeError as wrapped:
+        assert describe_exception(wrapped) == "RuntimeError (HTTP 503): completion failed"
+
+    # several leaves, plain exceptions, secrets masked, long text capped
+    two = ExceptionGroup("g", [ValueError("a"), TimeoutError("b")])
+    assert describe_exception(two) == "ValueError: a | TimeoutError: b [in ExceptionGroup]"
+    leaked = describe_exception(ValueError("key sk-abcdefghijklmnop rejected, Bearer abcdefghijkl"))
+    assert "abcdefghijklmnop" not in leaked and "sk-***" in leaked and "Bearer ***" in leaked
+    assert len(describe_exception(ValueError("x" * 5000))) == 600
+
+
+def test_describe_exception_reads_litellm_errors() -> None:
+    litellm = pytest.importorskip("litellm")
+    exc = litellm.exceptions.RateLimitError(message="slow down", llm_provider="deepseek",
+                                            model="deepseek/deepseek-flash")
+    assert describe_exception_of(exc).startswith("RateLimitError (HTTP 429): ")
+
+
+def describe_exception_of(exc: BaseException) -> str:
+    from pg_diag_mcp.bench.agent_runner import describe_exception
+
+    return describe_exception(ExceptionGroup("unhandled errors in a TaskGroup", [exc]))

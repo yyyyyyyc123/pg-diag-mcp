@@ -205,3 +205,91 @@ def test_fixed_sequence_gate(tmp_path: Path) -> None:
     assert hyp["s2"]["non_inferior"] is False and hyp["s2"]["confirmed"] is False
     # s3 holds on its own, but the sequence stopped at s2
     assert hyp["s3"]["non_inferior"] is True and hyp["s3"]["confirmed"] is False
+
+
+def test_balance_check_reads_the_unwrapped_http_status() -> None:
+    from pg_diag_mcp.bench.matrix import is_out_of_balance
+
+    assert is_out_of_balance(_rec("m__A__s__r1", "harness_error",
+                                  reason="APIError (HTTP 402): boom [in ExceptionGroup]"))
+    assert is_out_of_balance(_rec("m__A__s__r1", "harness_error", reason="Payment Required"))
+    # a number that merely contains 402 is not a balance error
+    assert not is_out_of_balance(_rec("m__A__s__r1", "harness_error",
+                                      reason="rewrite rejected for params [34021]"))
+    assert not is_out_of_balance(_rec("m__A__s__r1", "harness_error",
+                                      reason="ServiceUnavailableError (HTTP 503): overloaded"))
+
+
+def test_trailing_harness_errors() -> None:
+    from pg_diag_mcp.bench.matrix import trailing_harness_errors
+
+    recs = [_rec("m__A__s1__r1", "harness_error"), _rec("m__A__s2__r1", "pass"),
+            _rec("m__A__s3__r1", "harness_error"), _rec("m__A__s4__r1", "harness_error")]
+    assert trailing_harness_errors(recs) == 2
+    assert trailing_harness_errors(recs[:2]) == 0
+    assert trailing_harness_errors([]) == 0
+
+
+def test_failed_trials_are_retried_after_fresh_ones() -> None:
+    from pg_diag_mcp.bench.matrix import next_trial
+
+    plan = build_plan(["m"], ["A"], ["s1", "s2", "s3"], 1, seed=0)
+    first = next_trial(plan, [], max_retries=2)
+    assert first == plan[0]
+    records = [_rec(first.trial_id, "harness_error", 0.0, 0)]
+    second = next_trial(plan, records, max_retries=2)
+    assert second == plan[1]  # not the failed one again
+    records += [_rec(plan[1].trial_id, "pass"), _rec(plan[2].trial_id, "fail")]
+    assert next_trial(plan, records, max_retries=2) == first  # retried once the rest are done
+    records += [_rec(first.trial_id, "harness_error", 0.0, 0)] * 2
+    assert next_trial(plan, records, max_retries=2) is None  # retries used up
+
+
+def _load_run_matrix() -> Any:
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run_matrix.py"
+    spec = importlib.util.spec_from_file_location("run_matrix_under_test", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize(("limit", "expected_rc", "expected_records"), [(3, 3, 3), (0, 0, 15)])
+def test_run_matrix_halts_after_consecutive_harness_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int, expected_rc: int,
+    expected_records: int,
+) -> None:
+    """A provider outage (every request fails) pauses the matrix after `limit` errors in a row,
+    each on a different trial, so no trial's retries are used up; 0 disables the stop."""
+    from pg_diag_mcp.bench.agent_runner import TrialRecord
+
+    rm = _load_run_matrix()
+    calls: list[str] = []
+
+    def fake_run_trial(runner: Any, scenario: Any, **kw: Any) -> TrialRecord:
+        calls.append(kw["trial_id"])
+        return TrialRecord(
+            model="m", profile=kw["profile"], scenario_id=scenario.id, root_cause_expected="x",
+            status="harness_error", root_cause_submitted=None, root_cause_correct=None,
+            fix_type=None, reduction_pct=None, steps=0, tool_calls=0, invalid_tool_calls=0,
+            prompt_tokens=0, completion_tokens=0, cached_tokens=0, cost_usd=0.0, wall_s=0.1,
+            reason="APIConnectionError (HTTP 503): down [in ExceptionGroup]",
+            model_name=kw["spec"].name, rep=kw["rep"], trial_id=kw["trial_id"],
+        )
+
+    monkeypatch.setattr(rm, "check_frozen", lambda repo: None)
+    monkeypatch.setattr(rm, "_runner", lambda: object())
+    monkeypatch.setattr(rm, "run_trial", fake_run_trial)
+    out = tmp_path / "run"
+    rc = rm.main(["--models", "deepseek-flash-nothink", "--profiles", "A", "--split", "dev",
+                  "--scenarios", "dev_001", "--k", "5", "--max-cost-usd", "1",
+                  "--max-consecutive-errors", str(limit), "--out", str(out)])
+    assert rc == expected_rc
+    lines = (out / "trials.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == expected_records == len(calls)
+    if limit:
+        assert len(set(calls)) == limit  # three different trials, one attempt each
+    else:
+        assert len(set(calls)) == 5  # 5 trials x (1 + 2 retries), then nothing is pending

@@ -75,5 +75,7 @@ kept in `trials.jsonl` with its trajectory log in `trials/`.
 
 **Harness limitation found (not changed, the checkout is locked):** `harness_error` reasons record
 only the outer `ExceptionGroup`, so the HTTP status of provider errors is lost and the 402 halt
-cannot trigger; and there is no built-in stop after consecutive provider errors. To be fixed after
-M3, outside `prereg-v1`.
+cannot trigger; and there is no built-in stop after consecutive provider errors. Fixed after the
+run, outside `prereg-v1` (the commit after the M3 results): `harness_error` reasons now carry the
+innermost exception and its HTTP status, `run_matrix.py --max-consecutive-errors` (default 3) halts
+the matrix, and a failed trial is retried only after every not-yet-attempted trial.

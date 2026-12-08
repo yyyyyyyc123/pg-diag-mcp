@@ -42,6 +42,7 @@ from pg_diag_mcp.bench.matrix import (  # noqa: E402
     git_state,
     is_out_of_balance,
     load_env_file,
+    next_trial,
     parse_model_profiles,
     pending,
     plan_sha256,
@@ -83,6 +84,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="assumed cost of a model's first trial when checking the budget")
     ap.add_argument("--max-retries", type=int, default=2,
                     help="re-runs of trials that ended in a harness/provider error (no grade)")
+    ap.add_argument("--max-consecutive-errors", type=int, default=3,
+                    help="halt after this many harness/provider errors in a row (0: never); "
+                         "re-run the same command to resume")
     ap.add_argument("--out", default="")
     ap.add_argument("--registry", default=str(DEFAULT_REGISTRY))
     ap.add_argument("--env-file", default="")
@@ -146,12 +150,12 @@ def main(argv: list[str] | None = None) -> int:
     by_id = {s.id: s for s in discover_scenarios(split=args.split)}
     (out / "trials").mkdir(exist_ok=True)
     halted = ""
+    streak = 0  # harness errors in a row in this session (a resumed run starts at 0)
     while True:
         records = read_records(trials_path)
-        todo = pending(plan, records, args.max_retries)
-        if not todo:
+        t = next_trial(plan, records, args.max_retries)
+        if t is None:
             break
-        t = todo[0]
         ok, remaining = budget_allows(records, t.model, args.max_cost_usd, args.first_trial_estimate_usd)
         if not ok:
             halted = f"budget: ${remaining:.4f} left of ${args.max_cost_usd}"
@@ -176,6 +180,11 @@ def main(argv: list[str] | None = None) -> int:
             break
         if is_out_of_balance(row):
             halted = "the provider reports an insufficient balance; top up and re-run to resume"
+            break
+        streak = streak + 1 if rec.status == "harness_error" else 0
+        if args.max_consecutive_errors and streak >= args.max_consecutive_errors:
+            halted = (f"{streak} harness/provider errors in a row (last: {rec.reason[:160]}); "
+                      "re-run the same command to resume")
             break
 
     records = read_records(trials_path)

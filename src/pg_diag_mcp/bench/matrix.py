@@ -19,6 +19,12 @@ re-run from scratch on a fresh clone, at most `max_retries` times. The failed at
 grade, so re-running it cannot select outcomes. Every graded or unsubmitted trial is final. An
 error that says the account is out of balance (HTTP 402) halts the matrix instead of burning
 retries. All attempts stay in trials.jsonl and the report discloses them.
+
+Outages (added after the M3 blind run, see results/m3-blind/DEVIATIONS.md): a failed trial is
+retried only after every trial that has not been attempted yet (`next_trial`), and
+`run_matrix.py --max-consecutive-errors N` halts the matrix after N `harness_error` records in a
+row, so a provider outage pauses the run instead of exhausting the retries of many trials. The
+`prereg-v1` blind run retried a failed trial immediately and had no such stop.
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -147,12 +154,22 @@ def is_retryable(rec: dict[str, Any]) -> bool:
     return rec.get("status") == "harness_error"
 
 
-_BALANCE_MARKERS = ("insufficient balance", "insufficient_balance", "402")
+# `agent_runner.describe_exception` writes "(HTTP 402)"; providers also say it in words.
+_BALANCE_RE = re.compile(r"\bhttp 402\b|insufficient[ _]balance|payment required", re.IGNORECASE)
 
 
 def is_out_of_balance(rec: dict[str, Any]) -> bool:
-    reason = str(rec.get("reason") or "").lower()
-    return rec.get("status") == "harness_error" and any(m in reason for m in _BALANCE_MARKERS)
+    return rec.get("status") == "harness_error" and bool(_BALANCE_RE.search(str(rec.get("reason") or "")))
+
+
+def trailing_harness_errors(records: Sequence[dict[str, Any]]) -> int:
+    """Number of consecutive `harness_error` records at the end of `records`."""
+    n = 0
+    for rec in reversed(records):
+        if not is_retryable(rec):
+            break
+        n += 1
+    return n
 
 
 def final_records(records: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -180,6 +197,22 @@ def pending(
         elif all(is_retryable(r) for r in recs) and len(recs) <= max_retries:
             todo.append(t)
     return todo
+
+
+def next_trial(
+    plan: Sequence[PlannedTrial], records: Sequence[dict[str, Any]], max_retries: int,
+) -> PlannedTrial | None:
+    """The trial to run next: the first pending one in plan order with the fewest attempts so
+    far, so a failed trial is retried only after every not-yet-attempted trial. A burst of
+    provider errors therefore spreads over different trials instead of using up one trial's
+    retries."""
+    todo = pending(plan, records, max_retries)
+    if not todo:
+        return None
+    counts: dict[str, int] = {}
+    for rec in records:
+        counts[rec["trial_id"]] = counts.get(rec["trial_id"], 0) + 1
+    return min(todo, key=lambda t: counts.get(t.trial_id, 0))  # min is stable: plan order wins ties
 
 
 def spent_usd(records: Iterable[dict[str, Any]]) -> float:
