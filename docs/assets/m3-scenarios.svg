@@ -1,0 +1,541 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 878 434" width="878" height="434" role="img" aria-labelledby="t d">
+<title id="t">M3 blind run: passes per scenario</title>
+<desc id="d">Heatmap of passes out of three runs, scenarios by configurations.</desc>
+<style>
+  svg { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+  .bg { fill: #ffffff; }
+  .t1 { fill: #191919; } .t2 { fill: #666666; }
+  .grid { stroke: #e6e6e6; stroke-width: 1; } .axis { stroke: #b3b3b3; stroke-width: 1; }
+  .ring { stroke: #ffffff; }
+  .s1 { fill: #257de0; stroke: #257de0; } .s2 { fill: #f47230; stroke: #f47230; }
+  .s3 { fill: #00b894; stroke: #00b894; }
+  .d1 { fill: #257de0; } .d2 { fill: #f47230; } .d3 { fill: #00b894; }
+  .h0 { fill: #f2f2f2; } .h1 { fill: #b6d5f8; } .h2 { fill: #519ced; } .h3 { fill: #1757ac; }
+  .hi { fill: #191919; } .ho { fill: #ffffff; }
+  .note { stroke: #8c8c8c; stroke-width: 1; fill: none; }
+  @media (prefers-color-scheme: dark) {
+    .bg { fill: #191919; }
+    .t1 { fill: #efefef; } .t2 { fill: #9c9c9c; }
+    .grid { stroke: #2e2e2e; } .axis { stroke: #5c5c5c; }
+    .ring { stroke: #191919; }
+    .s1 { fill: #338ced; stroke: #338ced; } .s2 { fill: #e76624; stroke: #e76624; }
+    .s3 { fill: #00a888; stroke: #00a888; }
+    .d1 { fill: #338ced; } .d2 { fill: #e76624; } .d3 { fill: #00a888; }
+    .h0 { fill: #262626; } .h1 { fill: #0f4a96; } .h2 { fill: #2370cd; } .h3 { fill: #84b9f3; }
+    .hi { fill: #efefef; } .ho { fill: #191919; }
+    .note { stroke: #7a7a7a; }
+  }
+</style>
+<rect class="bg" width="878" height="434" rx="8"/>
+<text x="20" y="30" class="t1" font-size="15" text-anchor="start" font-weight="600">Passes out of 3 runs per blind scenario</text>
+<text x="20" y="50" class="t2" font-size="12" text-anchor="start" font-weight="normal">Stronger blue = more passes · each column is one model × profile</text>
+<rect class="s1" x="332" y="88" width="216" height="3" rx="1.5"/>
+<text x="440" y="82" class="t1" font-size="11" text-anchor="middle" font-weight="600">flash · no thinking</text>
+<rect class="s2" x="552" y="88" width="216" height="3" rx="1.5"/>
+<text x="660" y="82" class="t1" font-size="11" text-anchor="middle" font-weight="600">flash · thinking</text>
+<rect class="s3" x="772" y="88" width="84" height="3" rx="1.5"/>
+<text x="814" y="82" class="t1" font-size="11" text-anchor="middle" font-weight="600">v4-pro · thinking</text>
+<text x="352" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">A</text>
+<text x="396" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">B</text>
+<text x="440" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">C</text>
+<text x="484" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<text x="528" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">E</text>
+<text x="572" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">A</text>
+<text x="616" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">B</text>
+<text x="660" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">C</text>
+<text x="704" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">D</text>
+<text x="748" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">E</text>
+<text x="792" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">A</text>
+<text x="836" y="116" class="t1" font-size="12" text-anchor="middle" font-weight="600">E</text>
+<text x="320" y="145" class="t1" font-size="11" text-anchor="end" font-weight="normal">blind_001 · product sales history misordered index</text>
+<g><title>blind_001_product_sales_history_misordered_index · flash · no thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="331" y="129" width="42" height="24" rx="3"/>
+<text x="352" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_001_product_sales_history_misordered_index · flash · no thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="375" y="129" width="42" height="24" rx="3"/>
+<text x="396" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_001_product_sales_history_misordered_index · flash · no thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="419" y="129" width="42" height="24" rx="3"/>
+<text x="440" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_001_product_sales_history_misordered_index · flash · no thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="463" y="129" width="42" height="24" rx="3"/>
+<text x="484" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_001_product_sales_history_misordered_index · flash · no thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="507" y="129" width="42" height="24" rx="3"/>
+<text x="528" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_001_product_sales_history_misordered_index · flash · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="551" y="129" width="42" height="24" rx="3"/>
+<text x="572" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_001_product_sales_history_misordered_index · flash · thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="595" y="129" width="42" height="24" rx="3"/>
+<text x="616" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_001_product_sales_history_misordered_index · flash · thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="639" y="129" width="42" height="24" rx="3"/>
+<text x="660" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_001_product_sales_history_misordered_index · flash · thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="683" y="129" width="42" height="24" rx="3"/>
+<text x="704" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_001_product_sales_history_misordered_index · flash · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="727" y="129" width="42" height="24" rx="3"/>
+<text x="748" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_001_product_sales_history_misordered_index · v4-pro · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="771" y="129" width="42" height="24" rx="3"/>
+<text x="792" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_001_product_sales_history_misordered_index · v4-pro · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="815" y="129" width="42" height="24" rx="3"/>
+<text x="836" y="145" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<text x="320" y="171" class="t1" font-size="11" text-anchor="end" font-weight="normal">blind_002 · payment webhook c collation index</text>
+<g><title>blind_002_payment_webhook_c_collation_index · flash · no thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="331" y="155" width="42" height="24" rx="3"/>
+<text x="352" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_002_payment_webhook_c_collation_index · flash · no thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="375" y="155" width="42" height="24" rx="3"/>
+<text x="396" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_002_payment_webhook_c_collation_index · flash · no thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="419" y="155" width="42" height="24" rx="3"/>
+<text x="440" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_002_payment_webhook_c_collation_index · flash · no thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="463" y="155" width="42" height="24" rx="3"/>
+<text x="484" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_002_payment_webhook_c_collation_index · flash · no thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="507" y="155" width="42" height="24" rx="3"/>
+<text x="528" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_002_payment_webhook_c_collation_index · flash · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="551" y="155" width="42" height="24" rx="3"/>
+<text x="572" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_002_payment_webhook_c_collation_index · flash · thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="595" y="155" width="42" height="24" rx="3"/>
+<text x="616" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_002_payment_webhook_c_collation_index · flash · thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="639" y="155" width="42" height="24" rx="3"/>
+<text x="660" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_002_payment_webhook_c_collation_index · flash · thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="683" y="155" width="42" height="24" rx="3"/>
+<text x="704" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_002_payment_webhook_c_collation_index · flash · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="727" y="155" width="42" height="24" rx="3"/>
+<text x="748" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_002_payment_webhook_c_collation_index · v4-pro · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="771" y="155" width="42" height="24" rx="3"/>
+<text x="792" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_002_payment_webhook_c_collation_index · v4-pro · thinking · profile E: 2/3 passed</title>
+<rect class="h2" x="815" y="155" width="42" height="24" rx="3"/>
+<text x="836" y="171" class="ho" font-size="11" text-anchor="middle" font-weight="normal">2/3</text>
+</g>
+<text x="320" y="197" class="t1" font-size="11" text-anchor="end" font-weight="normal">blind_003 · login lookup lower email</text>
+<g><title>blind_003_login_lookup_lower_email · flash · no thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="331" y="181" width="42" height="24" rx="3"/>
+<text x="352" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_003_login_lookup_lower_email · flash · no thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="375" y="181" width="42" height="24" rx="3"/>
+<text x="396" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_003_login_lookup_lower_email · flash · no thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="419" y="181" width="42" height="24" rx="3"/>
+<text x="440" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_003_login_lookup_lower_email · flash · no thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="463" y="181" width="42" height="24" rx="3"/>
+<text x="484" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_003_login_lookup_lower_email · flash · no thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="507" y="181" width="42" height="24" rx="3"/>
+<text x="528" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_003_login_lookup_lower_email · flash · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="551" y="181" width="42" height="24" rx="3"/>
+<text x="572" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_003_login_lookup_lower_email · flash · thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="595" y="181" width="42" height="24" rx="3"/>
+<text x="616" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_003_login_lookup_lower_email · flash · thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="639" y="181" width="42" height="24" rx="3"/>
+<text x="660" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_003_login_lookup_lower_email · flash · thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="683" y="181" width="42" height="24" rx="3"/>
+<text x="704" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_003_login_lookup_lower_email · flash · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="727" y="181" width="42" height="24" rx="3"/>
+<text x="748" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_003_login_lookup_lower_email · v4-pro · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="771" y="181" width="42" height="24" rx="3"/>
+<text x="792" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_003_login_lookup_lower_email · v4-pro · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="815" y="181" width="42" height="24" rx="3"/>
+<text x="836" y="197" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<text x="320" y="223" class="t1" font-size="11" text-anchor="end" font-weight="normal">blind_004 · order lines numeric parameter cast</text>
+<g><title>blind_004_order_lines_numeric_parameter_cast · flash · no thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="331" y="207" width="42" height="24" rx="3"/>
+<text x="352" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_004_order_lines_numeric_parameter_cast · flash · no thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="375" y="207" width="42" height="24" rx="3"/>
+<text x="396" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_004_order_lines_numeric_parameter_cast · flash · no thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="419" y="207" width="42" height="24" rx="3"/>
+<text x="440" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_004_order_lines_numeric_parameter_cast · flash · no thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="463" y="207" width="42" height="24" rx="3"/>
+<text x="484" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_004_order_lines_numeric_parameter_cast · flash · no thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="507" y="207" width="42" height="24" rx="3"/>
+<text x="528" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_004_order_lines_numeric_parameter_cast · flash · thinking · profile A: 2/3 passed</title>
+<rect class="h2" x="551" y="207" width="42" height="24" rx="3"/>
+<text x="572" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">2/3</text>
+</g>
+<g><title>blind_004_order_lines_numeric_parameter_cast · flash · thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="595" y="207" width="42" height="24" rx="3"/>
+<text x="616" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_004_order_lines_numeric_parameter_cast · flash · thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="639" y="207" width="42" height="24" rx="3"/>
+<text x="660" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_004_order_lines_numeric_parameter_cast · flash · thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="683" y="207" width="42" height="24" rx="3"/>
+<text x="704" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_004_order_lines_numeric_parameter_cast · flash · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="727" y="207" width="42" height="24" rx="3"/>
+<text x="748" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_004_order_lines_numeric_parameter_cast · v4-pro · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="771" y="207" width="42" height="24" rx="3"/>
+<text x="792" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_004_order_lines_numeric_parameter_cast · v4-pro · thinking · profile E: 2/3 passed</title>
+<rect class="h2" x="815" y="207" width="42" height="24" rx="3"/>
+<text x="836" y="223" class="ho" font-size="11" text-anchor="middle" font-weight="normal">2/3</text>
+</g>
+<text x="320" y="249" class="t1" font-size="11" text-anchor="end" font-weight="normal">blind_005 · new payment provider missing from stats</text>
+<g><title>blind_005_new_payment_provider_missing_from_stats · flash · no thinking · profile A: 0/3 passed</title>
+<rect class="h0" x="331" y="233" width="42" height="24" rx="3"/>
+<text x="352" y="249" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_005_new_payment_provider_missing_from_stats · flash · no thinking · profile B: 0/3 passed</title>
+<rect class="h0" x="375" y="233" width="42" height="24" rx="3"/>
+<text x="396" y="249" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_005_new_payment_provider_missing_from_stats · flash · no thinking · profile C: 0/3 passed</title>
+<rect class="h0" x="419" y="233" width="42" height="24" rx="3"/>
+<text x="440" y="249" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_005_new_payment_provider_missing_from_stats · flash · no thinking · profile D: 0/3 passed</title>
+<rect class="h0" x="463" y="233" width="42" height="24" rx="3"/>
+<text x="484" y="249" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_005_new_payment_provider_missing_from_stats · flash · no thinking · profile E: 2/3 passed</title>
+<rect class="h2" x="507" y="233" width="42" height="24" rx="3"/>
+<text x="528" y="249" class="ho" font-size="11" text-anchor="middle" font-weight="normal">2/3</text>
+</g>
+<g><title>blind_005_new_payment_provider_missing_from_stats · flash · thinking · profile A: 0/3 passed</title>
+<rect class="h0" x="551" y="233" width="42" height="24" rx="3"/>
+<text x="572" y="249" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_005_new_payment_provider_missing_from_stats · flash · thinking · profile B: 0/3 passed</title>
+<rect class="h0" x="595" y="233" width="42" height="24" rx="3"/>
+<text x="616" y="249" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_005_new_payment_provider_missing_from_stats · flash · thinking · profile C: 0/3 passed</title>
+<rect class="h0" x="639" y="233" width="42" height="24" rx="3"/>
+<text x="660" y="249" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_005_new_payment_provider_missing_from_stats · flash · thinking · profile D: 0/3 passed</title>
+<rect class="h0" x="683" y="233" width="42" height="24" rx="3"/>
+<text x="704" y="249" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_005_new_payment_provider_missing_from_stats · flash · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="727" y="233" width="42" height="24" rx="3"/>
+<text x="748" y="249" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_005_new_payment_provider_missing_from_stats · v4-pro · thinking · profile A: 0/3 passed</title>
+<rect class="h0" x="771" y="233" width="42" height="24" rx="3"/>
+<text x="792" y="249" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_005_new_payment_provider_missing_from_stats · v4-pro · thinking · profile E: 1/3 passed</title>
+<rect class="h1" x="815" y="233" width="42" height="24" rx="3"/>
+<text x="836" y="249" class="hi" font-size="11" text-anchor="middle" font-weight="normal">1/3</text>
+</g>
+<text x="320" y="275" class="t1" font-size="11" text-anchor="end" font-weight="normal">blind_006 · payments paid at index bloat</text>
+<g><title>blind_006_payments_paid_at_index_bloat · flash · no thinking · profile A: 2/3 passed</title>
+<rect class="h2" x="331" y="259" width="42" height="24" rx="3"/>
+<text x="352" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">2/3</text>
+</g>
+<g><title>blind_006_payments_paid_at_index_bloat · flash · no thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="375" y="259" width="42" height="24" rx="3"/>
+<text x="396" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_006_payments_paid_at_index_bloat · flash · no thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="419" y="259" width="42" height="24" rx="3"/>
+<text x="440" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_006_payments_paid_at_index_bloat · flash · no thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="463" y="259" width="42" height="24" rx="3"/>
+<text x="484" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_006_payments_paid_at_index_bloat · flash · no thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="507" y="259" width="42" height="24" rx="3"/>
+<text x="528" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_006_payments_paid_at_index_bloat · flash · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="551" y="259" width="42" height="24" rx="3"/>
+<text x="572" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_006_payments_paid_at_index_bloat · flash · thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="595" y="259" width="42" height="24" rx="3"/>
+<text x="616" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_006_payments_paid_at_index_bloat · flash · thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="639" y="259" width="42" height="24" rx="3"/>
+<text x="660" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_006_payments_paid_at_index_bloat · flash · thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="683" y="259" width="42" height="24" rx="3"/>
+<text x="704" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_006_payments_paid_at_index_bloat · flash · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="727" y="259" width="42" height="24" rx="3"/>
+<text x="748" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_006_payments_paid_at_index_bloat · v4-pro · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="771" y="259" width="42" height="24" rx="3"/>
+<text x="792" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_006_payments_paid_at_index_bloat · v4-pro · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="815" y="259" width="42" height="24" rx="3"/>
+<text x="836" y="275" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<text x="320" y="301" class="t1" font-size="11" text-anchor="end" font-weight="normal">blind_007 · dead stock not in subplan</text>
+<g><title>blind_007_dead_stock_not_in_subplan · flash · no thinking · profile A: 2/3 passed</title>
+<rect class="h2" x="331" y="285" width="42" height="24" rx="3"/>
+<text x="352" y="301" class="ho" font-size="11" text-anchor="middle" font-weight="normal">2/3</text>
+</g>
+<g><title>blind_007_dead_stock_not_in_subplan · flash · no thinking · profile B: 0/3 passed</title>
+<rect class="h0" x="375" y="285" width="42" height="24" rx="3"/>
+<text x="396" y="301" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_007_dead_stock_not_in_subplan · flash · no thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="419" y="285" width="42" height="24" rx="3"/>
+<text x="440" y="301" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_007_dead_stock_not_in_subplan · flash · no thinking · profile D: 1/3 passed</title>
+<rect class="h1" x="463" y="285" width="42" height="24" rx="3"/>
+<text x="484" y="301" class="hi" font-size="11" text-anchor="middle" font-weight="normal">1/3</text>
+</g>
+<g><title>blind_007_dead_stock_not_in_subplan · flash · no thinking · profile E: 0/3 passed</title>
+<rect class="h0" x="507" y="285" width="42" height="24" rx="3"/>
+<text x="528" y="301" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_007_dead_stock_not_in_subplan · flash · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="551" y="285" width="42" height="24" rx="3"/>
+<text x="572" y="301" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_007_dead_stock_not_in_subplan · flash · thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="595" y="285" width="42" height="24" rx="3"/>
+<text x="616" y="301" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_007_dead_stock_not_in_subplan · flash · thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="639" y="285" width="42" height="24" rx="3"/>
+<text x="660" y="301" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_007_dead_stock_not_in_subplan · flash · thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="683" y="285" width="42" height="24" rx="3"/>
+<text x="704" y="301" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_007_dead_stock_not_in_subplan · flash · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="727" y="285" width="42" height="24" rx="3"/>
+<text x="748" y="301" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_007_dead_stock_not_in_subplan · v4-pro · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="771" y="285" width="42" height="24" rx="3"/>
+<text x="792" y="301" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_007_dead_stock_not_in_subplan · v4-pro · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="815" y="285" width="42" height="24" rx="3"/>
+<text x="836" y="301" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<text x="320" y="327" class="t1" font-size="11" text-anchor="end" font-weight="normal">blind_008 · customer payments materialized cte</text>
+<g><title>blind_008_customer_payments_materialized_cte · flash · no thinking · profile A: 0/3 passed</title>
+<rect class="h0" x="331" y="311" width="42" height="24" rx="3"/>
+<text x="352" y="327" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_008_customer_payments_materialized_cte · flash · no thinking · profile B: 0/3 passed</title>
+<rect class="h0" x="375" y="311" width="42" height="24" rx="3"/>
+<text x="396" y="327" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_008_customer_payments_materialized_cte · flash · no thinking · profile C: 2/3 passed</title>
+<rect class="h2" x="419" y="311" width="42" height="24" rx="3"/>
+<text x="440" y="327" class="ho" font-size="11" text-anchor="middle" font-weight="normal">2/3</text>
+</g>
+<g><title>blind_008_customer_payments_materialized_cte · flash · no thinking · profile D: 1/3 passed</title>
+<rect class="h1" x="463" y="311" width="42" height="24" rx="3"/>
+<text x="484" y="327" class="hi" font-size="11" text-anchor="middle" font-weight="normal">1/3</text>
+</g>
+<g><title>blind_008_customer_payments_materialized_cte · flash · no thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="507" y="311" width="42" height="24" rx="3"/>
+<text x="528" y="327" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_008_customer_payments_materialized_cte · flash · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="551" y="311" width="42" height="24" rx="3"/>
+<text x="572" y="327" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_008_customer_payments_materialized_cte · flash · thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="595" y="311" width="42" height="24" rx="3"/>
+<text x="616" y="327" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_008_customer_payments_materialized_cte · flash · thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="639" y="311" width="42" height="24" rx="3"/>
+<text x="660" y="327" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_008_customer_payments_materialized_cte · flash · thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="683" y="311" width="42" height="24" rx="3"/>
+<text x="704" y="327" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_008_customer_payments_materialized_cte · flash · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="727" y="311" width="42" height="24" rx="3"/>
+<text x="748" y="327" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_008_customer_payments_materialized_cte · v4-pro · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="771" y="311" width="42" height="24" rx="3"/>
+<text x="792" y="327" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_008_customer_payments_materialized_cte · v4-pro · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="815" y="311" width="42" height="24" rx="3"/>
+<text x="836" y="327" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<text x="320" y="353" class="t1" font-size="11" text-anchor="end" font-weight="normal">blind_009 · db level tiny work mem unhashed subplan</text>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · flash · no thinking · profile A: 0/3 passed</title>
+<rect class="h0" x="331" y="337" width="42" height="24" rx="3"/>
+<text x="352" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · flash · no thinking · profile B: 0/3 passed</title>
+<rect class="h0" x="375" y="337" width="42" height="24" rx="3"/>
+<text x="396" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · flash · no thinking · profile C: 0/3 passed</title>
+<rect class="h0" x="419" y="337" width="42" height="24" rx="3"/>
+<text x="440" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · flash · no thinking · profile D: 0/3 passed</title>
+<rect class="h0" x="463" y="337" width="42" height="24" rx="3"/>
+<text x="484" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · flash · no thinking · profile E: 0/3 passed</title>
+<rect class="h0" x="507" y="337" width="42" height="24" rx="3"/>
+<text x="528" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · flash · thinking · profile A: 0/3 passed</title>
+<rect class="h0" x="551" y="337" width="42" height="24" rx="3"/>
+<text x="572" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · flash · thinking · profile B: 0/3 passed</title>
+<rect class="h0" x="595" y="337" width="42" height="24" rx="3"/>
+<text x="616" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · flash · thinking · profile C: 0/3 passed</title>
+<rect class="h0" x="639" y="337" width="42" height="24" rx="3"/>
+<text x="660" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · flash · thinking · profile D: 0/3 passed</title>
+<rect class="h0" x="683" y="337" width="42" height="24" rx="3"/>
+<text x="704" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · flash · thinking · profile E: 0/3 passed</title>
+<rect class="h0" x="727" y="337" width="42" height="24" rx="3"/>
+<text x="748" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · v4-pro · thinking · profile A: 0/3 passed</title>
+<rect class="h0" x="771" y="337" width="42" height="24" rx="3"/>
+<text x="792" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_009_db_level_tiny_work_mem_unhashed_subplan · v4-pro · thinking · profile E: 0/3 passed</title>
+<rect class="h0" x="815" y="337" width="42" height="24" rx="3"/>
+<text x="836" y="353" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<text x="320" y="379" class="t1" font-size="11" text-anchor="end" font-weight="normal">blind_010 · status stats dropped by column migration</text>
+<g><title>blind_010_status_stats_dropped_by_column_migration · flash · no thinking · profile A: 0/3 passed</title>
+<rect class="h0" x="331" y="363" width="42" height="24" rx="3"/>
+<text x="352" y="379" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_010_status_stats_dropped_by_column_migration · flash · no thinking · profile B: 0/3 passed</title>
+<rect class="h0" x="375" y="363" width="42" height="24" rx="3"/>
+<text x="396" y="379" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_010_status_stats_dropped_by_column_migration · flash · no thinking · profile C: 2/3 passed</title>
+<rect class="h2" x="419" y="363" width="42" height="24" rx="3"/>
+<text x="440" y="379" class="ho" font-size="11" text-anchor="middle" font-weight="normal">2/3</text>
+</g>
+<g><title>blind_010_status_stats_dropped_by_column_migration · flash · no thinking · profile D: 0/3 passed</title>
+<rect class="h0" x="463" y="363" width="42" height="24" rx="3"/>
+<text x="484" y="379" class="hi" font-size="11" text-anchor="middle" font-weight="normal">0/3</text>
+</g>
+<g><title>blind_010_status_stats_dropped_by_column_migration · flash · no thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="507" y="363" width="42" height="24" rx="3"/>
+<text x="528" y="379" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_010_status_stats_dropped_by_column_migration · flash · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="551" y="363" width="42" height="24" rx="3"/>
+<text x="572" y="379" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_010_status_stats_dropped_by_column_migration · flash · thinking · profile B: 3/3 passed</title>
+<rect class="h3" x="595" y="363" width="42" height="24" rx="3"/>
+<text x="616" y="379" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_010_status_stats_dropped_by_column_migration · flash · thinking · profile C: 3/3 passed</title>
+<rect class="h3" x="639" y="363" width="42" height="24" rx="3"/>
+<text x="660" y="379" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_010_status_stats_dropped_by_column_migration · flash · thinking · profile D: 3/3 passed</title>
+<rect class="h3" x="683" y="363" width="42" height="24" rx="3"/>
+<text x="704" y="379" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_010_status_stats_dropped_by_column_migration · flash · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="727" y="363" width="42" height="24" rx="3"/>
+<text x="748" y="379" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_010_status_stats_dropped_by_column_migration · v4-pro · thinking · profile A: 3/3 passed</title>
+<rect class="h3" x="771" y="363" width="42" height="24" rx="3"/>
+<text x="792" y="379" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<g><title>blind_010_status_stats_dropped_by_column_migration · v4-pro · thinking · profile E: 3/3 passed</title>
+<rect class="h3" x="815" y="363" width="42" height="24" rx="3"/>
+<text x="836" y="379" class="ho" font-size="11" text-anchor="middle" font-weight="normal">3/3</text>
+</g>
+<text x="20" y="420" class="t2" font-size="10" text-anchor="start" font-weight="normal">blind_005: only the raw-SQL profile E reveals the new provider value; blind_009: no configuration submitted the accepted config fix.</text>
+</svg>

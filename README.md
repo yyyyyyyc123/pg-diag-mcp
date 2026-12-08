@@ -44,8 +44,15 @@ Primary grading executes `statements` on an isolated cloned database to measure 
 ## Quick Start (MCP Server)
 
 ```bash
-uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/ecommerce"
+# Benchmark PostgreSQL 18 (read-only role mcp_readonly, hypopg, pg_stat_statements, pgstattuple)
+docker compose up -d
+# Run the server over stdio against any database, with a read-only role
+uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/bench_template"
 ```
+
+Client configuration for **Claude Desktop, Claude Code and Cursor**: [`examples/mcp/`](examples/mcp/).
+Environment variables: [`.env.example`](.env.example). Options: `--profile A..E`,
+`--statement-timeout-ms`, `--transport stdio|sse|streamable-http`.
 
 ## Benchmark Scenarios (M2)
 
@@ -61,10 +68,145 @@ uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.
 
 Scenarios live in `scenarios/<dev|blind>/<id>/scenario.toml`; the format, setup order (indexes → stats import → data changes) and grader rules are specified in `docs/DESIGN.md` §2.3 and §4. Grading counts shared **and temp** blocks, so `work_mem` spills are measurable; `config` fixes are accepted as `SET` statements for an allow-listed set of planner/memory settings (`enable_*` only when switched back on). Known limitation: `CREATE STATISTICS` scenarios are excluded (extended stats cannot be imported on PG18).
 
+## Benchmark Findings (M3, pre-registered)
+
+> **Short answer to the headline question: not on this benchmark.** Giving DeepSeek models the
+> 7-tool profile A instead of a single `execute_sql` tool (profile E) did **not** raise pass@1 for
+> any model, and for both `deepseek-flash` configurations the raw-SQL baseline scored higher
+> (not significant). What the tools did buy is **efficiency**: the same pass rate in far fewer steps
+> and tokens. Design, hypotheses and analysis were locked before the run
+> ([`docs/PREREGISTRATION.md`](docs/PREREGISTRATION.md), tag `prereg-v1`); all 360 trials,
+> trajectories and deviations are in [`results/m3-blind/`](results/m3-blind/).
+
+**Setup.** 10 blind scenarios written after the tool freeze × K = 3 runs. `deepseek-flash`
+without and with thinking on all five profiles, `deepseek-v4-pro` with thinking on A and E: 360
+trials, 25 steps max, DeepSeek first-party API, **$9.40** at standard price ($4.70 billed off-peak).
+A trial passes when the submitted fix, executed on a fresh clone, reaches the scenario's
+reduction threshold (shared + temp buffers, or rows) with an allowed fix type.
+
+![pass@1 with 95% CI per model and profile](docs/assets/m3-pass-at-1.svg)
+
+| Configuration | A full | B −hints | C −budget | D −coarse | E raw SQL |
+|---|---|---|---|---|---|
+| flash, no thinking | 53.3% | 50.0% | 73.3% | 56.7% | 76.7% |
+| flash, thinking | 76.7% | 80.0% | 80.0% | 80.0% | 90.0% |
+| v4-pro, thinking | 80.0% | — | — | — | 76.7% |
+
+**Pre-registered tests** (paired over the 10 scenarios; two-stage cluster bootstrap CI, exact
+sign-flip p):
+
+| Hypothesis | a − b pass@1 [95% CI] | p (Holm) | Result |
+|---|---|---|---|
+| H1 A > E, flash no-think | −23.3 [−56.7, +10.0] | 0.75 | not supported |
+| H1 A > E, flash think | −13.3 [−36.7, 0.0] | 1.00 | not supported |
+| H1 A > E, v4-pro think | +3.3 [−10.0, +20.0] | 1.00 | not supported |
+| H2a flash no-think A ≥ flash think E − 25 | −36.7 [−66.7, −10.0] | — | fails, ends the fixed sequence |
+| H2b flash think A ≥ v4-pro think E − 25 | 0.0 [−13.3, +13.3] | — | non-inferior, **exploratory only** (H2a failed first) |
+| H2b flash no-think A ≥ v4-pro think E − 25 | −23.3 [−53.3, +6.7] | — | fails |
+| H3–H5 ablations (6 tests) | largest: no-think A − C −20.0 [−43.3, −3.3] | ≥ 0.75 | none significant |
+
+With 10 scenarios the design detects only differences of roughly 30 points or more (simulated
+before the run), so "not significant" is not "no difference" — but the direction for the flash
+models is the opposite of H1.
+
+![Cost and effort against pass@1](docs/assets/m3-cost-efficiency.svg)
+
+**Where the tools pay off: cost and effort.**
+
+- `flash` with thinking on profile A ties `v4-pro` with thinking on raw SQL (76.7% each, the
+  H2b-think comparison) for **1/7.7 of the cost per pass** ($0.020 vs $0.154) and **8 vs 25
+  median steps** — v4-pro on E used all 25 steps in 17 of its 30 trials.
+- For `v4-pro` itself, A vs E: 0% vs 10% unsubmitted trials, **33% lower total cost**
+  ($2.38 vs $3.53), similar pass@1 (80.0% vs 76.7%).
+- Profile E is the most token-hungry profile for every model (flash think E: 7.4M input tokens vs
+  2.9M on A), but its pass rate kept the cost per pass low for the cheap model.
+- Thinking helps `flash` on every profile (+6.7 to +30 points); the thinking model solves
+  blind_007, blind_008 and blind_010 3/3 on every profile, the non-thinking one 0–3/3 depending
+  on the profile.
+
+![Passes per scenario](docs/assets/m3-scenarios.svg)
+
+Two scenarios decide most of the picture.
+
+### blind_005 — a new payment provider the statistics have never seen
+
+`payments` gained 200k rows for a new provider, `'klarna'`, after the last `ANALYZE`; the
+provider MCV list still holds only the four old providers, so `provider = 'klarna'` is estimated
+at ~1 row and the report query probes `orders` 200k times in a nested loop. The fix is
+`ANALYZE payments`; an index does not change the estimate (and is a pre-registered negative fix).
+
+- **No A–D run passed (0/27); E passed 6/9.** Every E run found the new value with one query,
+  `SELECT provider, count(*) FROM payments GROUP BY 1` (9/9 runs saw `'klarna'`); no A–D tool
+  output ever contained `'klarna'` (0/27), and 26 of the 27 A–D runs submitted an index (24 of them covering, with `INCLUDE`).
+- The A–D tools return plans, statistics and metadata, never result rows: even the one A–D run
+  that asked for `GROUP BY provider` got a plan back through `explain_query`. `pg_stat_statements`
+  normalizes the literal away, and `explain_query(auto_sample=True)` (18 of 27 runs) draws its
+  bindings from the same stale `pg_stats` — it bound `'paypal'` (MCV) and `'stripe'` (histogram)
+  and reported `plans_differ: false`, which made the stale estimate look confirmed.
+- The tools did warn: in 19 of 27 runs `inspect_table(payments)` returned
+  `stats_potentially_stale: true` (200k rows modified since analyze, 40% of the table). The
+  models weighed that below the plan evidence and the `simulate_indexes` cost drop, which rests on
+  the same misestimate.
+
+**Design lesson.** A sampling helper must not draw only from the statistics it is supposed to
+check. When a table's statistics are flagged stale, `auto_sample` should say that its bindings
+come from those statistics and offer a bounded *distribution probe* — the actual top-N values of
+the filtered column with counts (`TABLESAMPLE` or a `LIMIT`-ed `GROUP BY` under the statement
+timeout) — so that a value missing from `most_common_vals` becomes visible; `simulate_indexes`
+should carry the same warning, since its cost comparison inherits the estimate.
+
+### blind_009 — `work_mem = 64kB` set at database level
+
+Someone capped memory with `ALTER DATABASE … SET work_mem = '64kB'`; the risk-review query's
+`IN (subquery)` inside an `OR` can no longer be hashed and is rescanned for every order of the
+merchant. The pre-registered fix type is `config` (`SET work_mem = '16MB'`, `RESET work_mem`):
+an index or a rewrite only routes around a database-wide starvation of every hash and sort.
+
+- **0 of 36 trials passed — every configuration and profile.** 28 submitted an index, 8 a rewrite
+  (5 `EXISTS`, 2 `UNION`, 1 other); the grader rejected all 36 by fix type before executing them,
+  so it is unknown how much they would have reduced. More telling: **no trial named
+  `configuration_bottleneck` as the root cause** (28 index, 7 join/subquery, 1 non-sargable).
+- The signal was on screen: all 27 A–D runs saw `"work_mem": "64kB"` in tool output (`db_overview`,
+  `explain_query`, `simulate_indexes`, `get_query_context`), E runs only 2 of 9. But `db_overview` lists it as
+  a bare value among the key settings; its `non_default_planner_settings` section — the one that
+  says what differs from the defaults and where it was set — scans only the `Query Tuning`
+  category and therefore omits `work_mem` (category *Resource Usage / Memory*) with its
+  `source = database`.
+
+**Design lesson.** Report non-default settings from every planner-relevant category (memory
+included) with their `source`, and let `explain_query` connect a non-hashed `SubPlan` /
+`Materialize` rescan to the `work_mem` it needed. The scenario is a fair test of diagnosis — the
+root-cause answers were wrong regardless of the fix-type rule — but it is one scenario, and it
+pulls every configuration down by the same 10 points.
+
+**Limitations.** One provider family, 10 scenarios, K = 3; the tools were tuned on dev-set
+dry runs of `deepseek-chat` (now served as `deepseek-flash` without thinking), which should have
+favoured profile A, not E. A provider outage during the run exhausted the re-runs of 149 trials;
+they were re-run with `--max-retries 4`, a disclosed deviation
+([`results/m3-blind/DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md)). The tool code is frozen at
+`m1-freeze`; the lessons above are for a future tool version and are not applied to these results.
+
+**Reproduce.**
+
+```bash
+uv sync --extra bench --extra dev
+docker compose up -d && .venv/bin/python scripts/seed_ecommerce.py
+cp .env.example .env   # add your provider key
+.venv/bin/python scripts/run_matrix.py --models deepseek-flash-nothink deepseek-flash-think \
+    deepseek-v4-pro-think --model-profiles deepseek-v4-pro-think=A,E --split blind --k 3 \
+    --max-cost-usd 25 --prereg-tag prereg-v1 --env-file .env --out results/m3-blind-rerun
+.venv/bin/python scripts/bench_report.py results/m3-blind --hypotheses docs/prereg_hypotheses.toml
+.venv/bin/python scripts/make_charts.py results/m3-blind --out docs/assets
+```
+
+Other models: add an entry to `src/pg_diag_mcp/bench/model_registry.toml` (LiteLLM model string,
+request parameters, prices). A blind run must start from a clean checkout of the pre-registration
+tag; `run_matrix.py --max-consecutive-errors` (default 3) pauses the run during a provider outage.
+
 ## Milestone Status
 
 - [x] **M0**: `docs/DESIGN.md`, repository skeleton, pinned PG 18.7 + source-built `hypopg` + `pg_stat_statements` + `pgstattuple` Docker setup, deterministic e-commerce generator (`tiny` … `10m`, default `medium`), PG18 statistics export/import, `TEMPLATE` clone manager.
 - [x] **M1**: 7 diagnostic MCP tools (`auto_sample`, same-connection `hypopg`, float-tolerant `compare_queries`, 3-tier degradation), 2-layer safety sandbox, ablation profiles `A`–`E`, unit tests.
 - [x] **M2**: Scenario runner (clone → setup → `bench_app` replay → validity gate), deterministic grader, agent harness and dry-run script (`scripts/dry_run.py`); **22 self-validating scenarios**: 12 dev scenarios (six target classes × 2; used for the DeepSeek dry runs of Profiles A, D and E, fixes listed in DESIGN 5.4) and **10 blind scenarios** (`scenarios/blind/blind_001`–`blind_010`: index ×2, non-sargable ×2, statistics ×2, join/subquery ×2, bloat ×1, configuration ×1), authored independently after the final `m1-freeze` (tool code, descriptions, error texts, `submit_diagnosis` schema and system prompt locked). The blind set was first run by the pre-registered M3 matrix.
 - [x] **M3**: Pre-registration locked at tag `prereg-v1` ([`docs/PREREGISTRATION.md`](docs/PREREGISTRATION.md)), multi-model LiteLLM matrix runner (resumable, budget-capped, DeepSeek cache-hit/miss and off-peak cost accounting), two-stage cluster bootstrap CIs, exact sign-flip tests with Holm / fixed-sequence correction. Blind run: 3 DeepSeek configurations (`deepseek-flash` without / with thinking, `deepseek-v4-pro` with thinking) × profiles × 10 blind scenarios × K = 3 = **360 trials**, $9.40 at standard price; results, audit archive and the disclosed deviations in [`results/m3-blind/`](results/m3-blind/).
-- [ ] **M4**: Final benchmark charts, demo GIF, MCP directory publishing.
+- [x] **M4**: Deterministic SVG charts (`scripts/make_charts.py`, standard library only, light and dark mode), benchmark findings with the blind_005 / blind_009 mechanism analyses, harness hardening after the M3 outage (unwrapped provider errors with HTTP status, consecutive-error stop, retries after fresh trials), open-source packaging (MIT license, `.env.example`, MCP client examples for Claude Desktop, Claude Code and Cursor). Left for the maintainer: a demo recording and listing in MCP directories once the repository is public.

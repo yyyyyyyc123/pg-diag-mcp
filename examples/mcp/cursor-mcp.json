@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "pg-diag": {
+      "command": "uvx",
+      "args": ["--from", "/absolute/path/to/pg-diag-mcp", "pg-diag-mcp"],
+      "env": {
+        "PG_DIAG_DSN": "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/bench_template"
+      }
+    }
+  }
+}
