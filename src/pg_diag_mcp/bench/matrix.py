@@ -251,16 +251,29 @@ def git_state(repo: Path) -> dict[str, Any]:
             "commit": _git("rev-parse", "HEAD", cwd=repo),
             "describe": _git("describe", "--tags", "--always", "--dirty", cwd=repo),
             "m1_freeze": _git("rev-parse", f"{FROZEN_TAG}^{{commit}}", cwd=repo),
+            "tool_code_matches_m1_freeze": frozen_code_matches(repo),
         }
     except MatrixError as exc:
         return {"error": str(exc)}
 
 
+def frozen_code_matches(repo: Path) -> bool:
+    """Whether the tool code outside bench/ equals m1-freeze (committed and in the working tree).
+
+    Only files that existed at m1-freeze count: code added later beside it (the web console)
+    does not change what the agent sees.
+    """
+    res = subprocess.run(["git", "diff", "--quiet", "--diff-filter=MDT", FROZEN_TAG, "--",
+                          *FROZEN_PATHSPEC], cwd=repo, check=False)
+    if res.returncode > 1:
+        raise MatrixError(f"git diff against {FROZEN_TAG} failed")
+    return res.returncode == 0
+
+
 def check_frozen(repo: Path) -> None:
-    """Tool code outside bench/ must equal m1-freeze (committed and in the working tree)."""
-    res = subprocess.run(["git", "diff", "--quiet", FROZEN_TAG, "--", *FROZEN_PATHSPEC],
-                         cwd=repo, check=False)
-    if res.returncode != 0:
+    """Refuse unless the tool code equals m1-freeze. Enforced for blind runs only: after M3 the
+    tool code received security fixes (DEVIATIONS.md), and dev runs on it are allowed."""
+    if not frozen_code_matches(repo):
         raise MatrixError(f"frozen tool code differs from {FROZEN_TAG}")
 
 

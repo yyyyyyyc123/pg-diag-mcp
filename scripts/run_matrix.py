@@ -34,11 +34,12 @@ from pg_diag_mcp.bench.agent_runner import (  # noqa: E402
     system_prompt_sha256,
 )
 from pg_diag_mcp.bench.matrix import (  # noqa: E402
+    FROZEN_TAG,
     MatrixError,
     budget_allows,
     build_plan_by_model,
     check_blind_allowed,
-    check_frozen,
+    frozen_code_matches,
     git_state,
     is_out_of_balance,
     load_env_file,
@@ -112,8 +113,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.split == "blind":
             check_blind_allowed(REPO, args.prereg_tag)
-        else:
-            check_frozen(REPO)
+        elif not frozen_code_matches(REPO):
+            # Dev runs are allowed on post-M3 tool code (security fixes); their results are not
+            # comparable with M3. The run's git state records this as well.
+            print(f"[matrix] note: tool code differs from {FROZEN_TAG}; results are not "
+                  "comparable with the published M3 run", file=sys.stderr)
     except MatrixError as exc:
         print(f"[matrix] refused: {exc}", file=sys.stderr)
         return 2

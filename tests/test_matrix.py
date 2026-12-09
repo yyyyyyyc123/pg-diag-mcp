@@ -279,7 +279,7 @@ def test_run_matrix_halts_after_consecutive_harness_errors(
             model_name=kw["spec"].name, rep=kw["rep"], trial_id=kw["trial_id"],
         )
 
-    monkeypatch.setattr(rm, "check_frozen", lambda repo: None)
+    monkeypatch.setattr(rm, "frozen_code_matches", lambda repo: True)
     monkeypatch.setattr(rm, "_runner", lambda: object())
     monkeypatch.setattr(rm, "run_trial", fake_run_trial)
     out = tmp_path / "run"
@@ -293,3 +293,73 @@ def test_run_matrix_halts_after_consecutive_harness_errors(
         assert len(set(calls)) == limit  # three different trials, one attempt each
     else:
         assert len(set(calls)) == 5  # 5 trials x (1 + 2 retries), then nothing is pending
+
+
+def _git_repo(tmp_path: Path) -> Path:
+    import subprocess
+
+    repo = tmp_path / "repo"
+    tool = repo / "src" / "pg_diag_mcp"
+    (tool / "bench").mkdir(parents=True)
+    (tool / "safety.py").write_text("FROZEN = 1\n")
+    (tool / "bench" / "runner.py").write_text("x = 1\n")
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo,
+                       check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "freeze")
+    git("tag", "m1-freeze")
+    return repo
+
+
+def test_freeze_ignores_added_files_and_bench_but_not_edits(tmp_path: Path) -> None:
+    from pg_diag_mcp.bench.matrix import check_frozen, frozen_code_matches
+
+    repo = _git_repo(tmp_path)
+    tool = repo / "src" / "pg_diag_mcp"
+    assert frozen_code_matches(repo)
+    (tool / "bench" / "runner.py").write_text("x = 2\n")  # harness: not frozen
+    (tool / "web").mkdir()
+    (tool / "web" / "app.py").write_text("y = 1\n")  # added after the freeze: not frozen
+    assert frozen_code_matches(repo)
+    check_frozen(repo)
+    (tool / "safety.py").write_text("FROZEN = 2\n")  # an edit to frozen tool code
+    assert not frozen_code_matches(repo)
+    with pytest.raises(MatrixError):
+        check_frozen(repo)
+
+
+def test_dev_run_on_changed_tool_code_is_allowed_with_a_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from pg_diag_mcp.bench.agent_runner import TrialRecord
+
+    rm = _load_run_matrix()
+    calls: list[str] = []
+
+    def fake_run_trial(runner: Any, scenario: Any, **kw: Any) -> TrialRecord:
+        calls.append(kw["trial_id"])
+        return TrialRecord(
+            model="m", profile=kw["profile"], scenario_id=scenario.id, root_cause_expected="x",
+            status="harness_error", root_cause_submitted=None, root_cause_correct=None,
+            fix_type=None, reduction_pct=None, steps=0, tool_calls=0, invalid_tool_calls=0,
+            prompt_tokens=0, completion_tokens=0, cached_tokens=0, cost_usd=0.0, wall_s=0.1,
+            reason="stub", model_name=kw["spec"].name, rep=kw["rep"], trial_id=kw["trial_id"],
+        )
+
+    monkeypatch.setattr(rm, "frozen_code_matches", lambda repo: False)
+    monkeypatch.setattr(rm, "_runner", lambda: object())
+    monkeypatch.setattr(rm, "run_trial", fake_run_trial)
+    rm.main(["--models", "deepseek-flash-nothink", "--profiles", "A", "--split", "dev",
+             "--scenarios", "dev_001", "--k", "1", "--max-cost-usd", "1",
+             "--max-consecutive-errors", "1", "--out", str(tmp_path / "d")])
+    assert calls, "a dev run on post-M3 tool code must run"
+    assert "not comparable with the published M3 run" in capsys.readouterr().err
+    # The blind split still requires the pre-registration tag and unchanged tool code.
+    rc = rm.main(["--models", "deepseek-flash-nothink", "--profiles", "A", "--split", "blind",
+                  "--k", "1", "--max-cost-usd", "1", "--out", str(tmp_path / "b")])
+    assert rc == 2
+    assert "--prereg-tag" in capsys.readouterr().err

@@ -44,3 +44,29 @@ cannot trigger; and there is no built-in stop after consecutive provider errors.
 run, outside `prereg-v1` (the commit after the M3 results): `harness_error` reasons now carry the
 innermost exception and its HTTP status, `run_matrix.py --max-consecutive-errors` (default 3) halts
 the matrix, and a failed trial is retried only after every not-yet-attempted trial.
+
+## After the run: security fixes to the tool code (2026-12-09)
+
+An external security review after M3 found that the SQL guard (`src/pg_diag_mcp/safety.py`)
+classified `SELECT ... INTO` (which creates a table) as a read, and that its function denylist
+missed several server-file, replication, WAL, statistics-reset and statistics-import functions.
+In the benchmark setup PostgreSQL itself refused or rolled back all of them (`READ ONLY`
+transaction, `mcp_readonly` privileges), with one exception: `pg_logical_emit_message(false, ...)`
+writes WAL that `ROLLBACK` does not undo. The guard was fixed on `main` after the results commit:
+`SELECT ... INTO` is a forbidden statement, and those function families are blocked by name or
+prefix. HypoPG functions stay allowed on purpose (Profile E simulates indexes with them).
+
+**This changes the frozen tool code, after the run; the published results are unaffected.** All
+360 trials ran on the tool code of `m1-freeze` (identical at `prereg-v1`); both tags are unchanged
+and a re-run must start from a clean `prereg-v1` checkout, which still has the original guard.
+Replaying every SQL string the agents sent in M3 (12,163) through the new guard: no `SELECT ...
+INTO` anywhere; the only newly refused calls are 10 `pg_restore_attribute_stats(...)` attempts in
+2 Profile E trials, which tried to overwrite planner statistics and were refused by PostgreSQL for
+lack of privilege at the time.
+
+**Freeze check.** `run_matrix.py` now enforces "tool code equals `m1-freeze`" only for the blind
+split (with `--prereg-tag`, where HEAD must also be the tag). Dev-split runs on later tool code are
+allowed, print a note that they are not comparable with M3, and record
+`tool_code_matches_m1_freeze` in their git state. Files added beside the frozen code later (the
+web console) no longer count as a change.
+

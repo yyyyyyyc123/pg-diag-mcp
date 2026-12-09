@@ -147,7 +147,7 @@ uv run pg-diag-ui --dsn "postgresql://mcp_readonly:…@host:5432/yourdb"
 
 **设计启示。** 应报告所有与规划相关类别（包括内存类）中的非默认设置及其 `source`，并让 `explain_query` 把未哈希的 `SubPlan` / `Materialize` 重扫与它所需的 `work_mem` 关联起来。这道题是对诊断能力的公平检验——无论修复类型规则如何，根因判断本身都错了；但它只是一道题，会让所有配置同样损失 10 个百分点。
 
-**局限。** 只涉及一个模型厂商、10 道题、每配置 3 次；工具是在开发集上用 `deepseek-chat`（现由不思考的 `deepseek-flash` 提供服务）调出来的，本应偏向 A 档而不是 E 档。运行期间的一次服务商中断耗尽了 149 场试验的重跑次数，这些试验用 `--max-retries 4` 重跑，这是已披露的偏离（[`results/m3-blind/DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md)）。工具代码冻结在 `m1-freeze`，上面的设计启示针对未来的工具版本，没有用于本次结果。
+**局限。** 只涉及一个模型厂商、10 道题、每配置 3 次；工具是在开发集上用 `deepseek-chat`（现由不思考的 `deepseek-flash` 提供服务）调出来的，本应偏向 A 档而不是 E 档。运行期间的一次服务商中断耗尽了 149 场试验的重跑次数，这些试验用 `--max-retries 4` 重跑，这是已披露的偏离（[`results/m3-blind/DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md)）。工具代码冻结在 `m1-freeze`，上面的设计启示针对未来的工具版本，没有用于本次结果。盲测之后，`main` 上的 SQL 安全层做了安全修复（函数黑名单更严格、拒绝 `SELECT ... INTO`）；已发布结果用的是 `m1-freeze` 的代码，把 M3 中 Agent 发出的全部 SQL 用新安全层重放，没有改变任何计分调用（[`DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md#after-the-run-security-fixes-to-the-tool-code-2026-12-09)）。
 
 ## 复现
 
@@ -155,10 +155,13 @@ uv run pg-diag-ui --dsn "postgresql://mcp_readonly:…@host:5432/yourdb"
 uv sync --extra bench --extra dev
 docker compose up -d && .venv/bin/python scripts/seed_ecommerce.py
 cp .env.example .env   # 填入你的模型 API 密钥
-# 重新跑一遍盲测（必须从 prereg-v1 标签的干净检出开始）
+# 重新跑一遍盲测：必须从 prereg-v1 标签的干净检出运行（main 上的工具代码更新）。
+# 数据库要先在 main 上启动：标签处的 compose 文件仍会把端口发布到所有网卡。
+git checkout prereg-v1 && uv sync --extra bench --extra dev
 .venv/bin/python scripts/run_matrix.py --models deepseek-flash-nothink deepseek-flash-think \
     deepseek-v4-pro-think --model-profiles deepseek-v4-pro-think=A,E --split blind --k 3 \
     --max-cost-usd 25 --prereg-tag prereg-v1 --env-file .env --out results/m3-blind-rerun
+git checkout main
 # 由已提交的结果重新生成报告与图表（先解压轨迹归档，错误恢复率一列要读取轨迹）
 (cd results/m3-blind && tar -xJf trials-and-runlog.tar.xz)
 .venv/bin/python scripts/bench_report.py results/m3-blind --hypotheses docs/prereg_hypotheses.toml

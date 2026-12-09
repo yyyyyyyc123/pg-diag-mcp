@@ -84,6 +84,22 @@ _FORBIDDEN_FUNCTIONS = frozenset(
         "schema_to_xml_and_xmlschema",
         "ts_stat",
         "ts_rewrite",
+        # Post-benchmark hardening (after M3; see results/m3-blind/DEVIATIONS.md). Each of these
+        # is also refused by PostgreSQL for the default mcp_readonly role or undone by the
+        # sandbox ROLLBACK, except where noted; the guard must hold on its own as well.
+        "pg_stat_file",
+        "pg_current_logfile",
+        "pg_export_snapshot",
+        "pg_notify",
+        "pg_promote",
+        "pg_switch_wal",
+        "pg_backup_start",
+        "pg_backup_stop",
+        "pg_stat_force_next_flush",
+        "pg_import_system_collations",
+        "pg_prewarm",
+        "loread",
+        "lowrite",
     }
 )
 
@@ -91,7 +107,39 @@ _FORBIDDEN_FUNCTIONS = frozenset(
 # locks (pg_advisory_lock, pg_try_advisory_lock, ..._shared) survive the sandbox ROLLBACK and
 # would stay held on the pooled connection until the MCP process exits, blocking any
 # application that uses the same lock key. The pool also releases them on check-in (db.py).
-_FORBIDDEN_FUNCTION_PREFIXES = ("pg_advisory", "pg_try_advisory")
+_FORBIDDEN_FUNCTION_PREFIXES = (
+    "pg_advisory",
+    "pg_try_advisory",
+    # Server files and directories: pg_ls_dir, pg_ls_logdir, pg_ls_waldir, pg_ls_tmpdir, ...;
+    # pg_read_file / pg_read_binary_file; adminpack's pg_file_write / _rename / _unlink / _sync.
+    "pg_ls_",
+    "pg_read_",
+    "pg_file_",
+    # Large objects: lo_import, lo_export, lo_create, lo_put, lo_unlink, lo_from_bytea, ...
+    "lo_",
+    # Every statistics reset: pg_stat_reset, _shared, _single_table_counters, _slru, ...
+    "pg_stat_reset",
+    # Replication slots, origins and logical decoding. pg_logical_emit_message(false, ...)
+    # writes WAL that ROLLBACK does not undo, and PUBLIC may execute it.
+    "pg_create_",
+    "pg_drop_replication",
+    "pg_copy_",
+    "pg_replication_slot",
+    "pg_replication_origin",
+    "pg_sync_replication",
+    "pg_logical_",
+    # WAL replay control, and server-log writers (pg_log_backend_memory_contexts, ...).
+    "pg_wal_replay_",
+    "pg_log_",
+    # PG18 statistics import: pg_restore_relation_stats, pg_clear_attribute_stats, ...
+    "pg_restore_",
+    "pg_clear_",
+    # Every dblink entry point (dblink_connect, dblink_send_query, ...).
+    "dblink",
+)
+# Deliberately NOT blocked: hypopg_* functions. A hypothetical index lives in the backend's
+# memory and survives the sandbox ROLLBACK on that pooled connection, but it changes no data and
+# is how Profile E (execute_sql only) simulates indexes: 40 of its M3 trials did so.
 
 
 def is_forbidden_function(name: str) -> bool:
@@ -338,6 +386,8 @@ def analyze_sql(sql_text: str) -> AnalyzedSQL:
                 exp.Set,
                 exp.Grant,
                 exp.Copy,
+                # SELECT ... INTO creates a table: DDL, whatever the root node looks like.
+                exp.Into,
             ),
         )
         for node in root.walk()

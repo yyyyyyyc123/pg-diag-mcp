@@ -408,3 +408,51 @@ def test_live_stale_signal_uses_measured_tuples_not_clone_counters() -> None:
             assert health["stats_potentially_stale"] is True
         finally:
             svc.close()
+
+
+def test_live_both_layers_refuse_select_into_and_host_functions(
+    cloned_pg18_db: ClonedDatabase,
+) -> None:
+    """Defence in depth, each layer on its own.
+
+    Layer 1 (PostgreSQL: READ ONLY transaction + mcp_readonly) refuses SELECT ... INTO and the
+    file functions even when the SQL guard misses them. Layer 2 (the sqlglot guard) refuses them
+    before they reach the database, and also covers what layer 1 lets through: a non-transactional
+    logical message writes WAL that ROLLBACK does not undo.
+    """
+    with psycopg.connect(cloned_pg18_db.readonly_dsn, autocommit=True) as conn, conn.cursor() as cur:
+        for sql, err in [
+            ("SELECT id INTO t_copy FROM orders LIMIT 1", psycopg.errors.ReadOnlySqlTransaction),
+            ("SELECT pg_stat_file('postgresql.conf')", psycopg.errors.InsufficientPrivilege),
+            ("SELECT count(*) FROM pg_ls_logdir()", psycopg.errors.InsufficientPrivilege),
+        ]:
+            cur.execute("BEGIN READ ONLY")
+            try:
+                with pytest.raises(err):
+                    cur.execute(sql)
+            finally:
+                cur.execute("ROLLBACK")
+
+        # What layer 1 alone does not stop, so layer 2 must: WAL written outside the transaction.
+        cur.execute("BEGIN READ ONLY")
+        try:
+            cur.execute("SELECT pg_logical_emit_message(false, 'pg-diag-mcp-test', 'x')")
+            assert cur.fetchone()[0] is not None
+        finally:
+            cur.execute("ROLLBACK")
+
+    svc = DiagnosticService(ServerConfig(dsn=cloned_pg18_db.readonly_dsn))
+    try:
+        for sql, code in [
+            ("SELECT id INTO t_copy FROM orders", "SQL_FORBIDDEN_STATEMENT_TYPE"),
+            ("SELECT pg_stat_file('postgresql.conf')", "SQL_FORBIDDEN_FUNCTION"),
+            ("SELECT pg_logical_emit_message(false, 'p', 'x')", "SQL_FORBIDDEN_FUNCTION"),
+            ("SELECT pg_notify('c', 'x')", "SQL_FORBIDDEN_FUNCTION"),
+        ]:
+            for mode in ("estimate", "analyze"):
+                res = svc.explain_query(sql=sql, mode=mode)
+                assert res["ok"] is False and res["error"]["error_code"] == code, (sql, mode, res)
+            raw = svc.execute_sql(sql)
+            assert raw["ok"] is False, (sql, raw)
+    finally:
+        svc.close()

@@ -257,16 +257,24 @@ favoured profile A, not E. A provider outage during the run exhausted the re-run
 they were re-run with `--max-retries 4`, a disclosed deviation
 ([`results/m3-blind/DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md)). The tool code is frozen at
 `m1-freeze`; the lessons above are for a future tool version and are not applied to these results.
+After the run, the SQL guard received security fixes on `main` (stricter function denylist,
+`SELECT ... INTO` refused); the published results used the `m1-freeze` code, and replaying the
+agents' SQL through the new guard changes no graded call
+([`DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md#after-the-run-security-fixes-to-the-tool-code-2026-12-09)).
 
-**Reproduce.**
+**Reproduce.** The blind matrix runs only from a clean checkout of the `prereg-v1` tag (the
+runner refuses anything else; `main` has newer tool code). Start the database from `main` first:
+the compose file at the tag still publishes it on all interfaces.
 
 ```bash
 uv sync --extra bench --extra dev
 docker compose up -d && .venv/bin/python scripts/seed_ecommerce.py
 cp .env.example .env   # add your provider key
+git checkout prereg-v1 && uv sync --extra bench --extra dev
 .venv/bin/python scripts/run_matrix.py --models deepseek-flash-nothink deepseek-flash-think \
     deepseek-v4-pro-think --model-profiles deepseek-v4-pro-think=A,E --split blind --k 3 \
     --max-cost-usd 25 --prereg-tag prereg-v1 --env-file .env --out results/m3-blind-rerun
+git checkout main
 # Regenerate the committed report and charts (extract the trajectories first: the
 # error-recovery column reads them)
 (cd results/m3-blind && tar -xJf trials-and-runlog.tar.xz)

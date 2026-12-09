@@ -188,3 +188,88 @@ def test_advisory_lock_family_is_forbidden(sql_text: str) -> None:
     with pytest.raises(DiagnosticToolError) as exc_info:
         analyze_sql(sql_text)
     assert exc_info.value.error_code == ErrorCode.SQL_FORBIDDEN_FUNCTION
+
+
+# ------------------------------------------------- post-benchmark hardening (after M3)
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * INTO t_copy FROM orders",
+        "SELECT id INTO TEMP t_copy FROM orders",
+        "SELECT id INTO UNLOGGED TABLE t_copy FROM orders WHERE id < 10",
+        "WITH c AS (SELECT 1 AS a) SELECT a INTO t2 FROM c",
+        "SELECT 1 AS a UNION SELECT 2 INTO t3",
+    ],
+)
+def test_select_into_creates_a_table_and_is_forbidden(sql: str) -> None:
+    res = analyze_sql(sql)
+    assert res.kind == StatementKind.FORBIDDEN
+    with pytest.raises(DiagnosticToolError) as exc:
+        ensure_explainable(res)
+    assert exc.value.error_code == ErrorCode.SQL_FORBIDDEN_STATEMENT_TYPE
+    with pytest.raises(DiagnosticToolError):
+        ensure_read_only_select(res, tool_name="compare_queries")
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "pg_stat_file('postgresql.conf')",
+        "pg_ls_logdir()",
+        "pg_ls_waldir()",
+        "pg_ls_tmpdir()",
+        "pg_ls_archive_statusdir()",
+        "pg_read_file('pg_hba.conf')",
+        "pg_current_logfile()",
+        "pg_export_snapshot()",
+        "pg_notify('chan', 'x')",
+        "pg_stat_reset_shared('io')",
+        "pg_stat_reset_single_table_counters('orders'::regclass)",
+        "pg_create_logical_replication_slot('s', 'pgoutput')",
+        "pg_create_restore_point('x')",
+        "pg_drop_replication_slot('s')",
+        "pg_replication_slot_advance('s', '0/0'::pg_lsn)",
+        "pg_logical_slot_get_changes('s', NULL, NULL)",
+        "pg_logical_emit_message(false, 'p', 'x')",
+        "pg_replication_origin_create('o')",
+        "pg_switch_wal()",
+        "pg_promote()",
+        "pg_wal_replay_pause()",
+        "pg_backup_start('x')",
+        "pg_log_backend_memory_contexts(pg_backend_pid())",
+        "pg_restore_relation_stats('schemaname', 'public', 'relname', 'orders', 'relpages', 1)",
+        "pg_clear_attribute_stats('public', 'orders', 'id', false)",
+        "lo_create(0)",
+        "lo_from_bytea(0, 'x')",
+        "lowrite(0, 'x')",
+        "dblink_connect('host=x')",
+        "pg_catalog.pg_ls_logdir()",
+        "PG_STAT_FILE('x')",
+    ],
+)
+def test_side_effect_and_host_functions_are_blocked(call: str) -> None:
+    for sql in (f"SELECT {call}", f"SELECT * FROM orders WHERE EXISTS (SELECT {call})"):
+        with pytest.raises(DiagnosticToolError) as exc:
+            analyze_sql(sql)
+        assert exc.value.error_code == ErrorCode.SQL_FORBIDDEN_FUNCTION, sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT pg_size_pretty(pg_relation_size('orders'))",
+        "SELECT pg_get_indexdef(indexrelid) FROM pg_index",
+        "SELECT pg_stat_get_live_tuples('orders'::regclass)",
+        "SELECT * FROM pgstattuple_approx('orders'::regclass)",
+        "SELECT lower(email), log(10, 100), length(email) FROM users",
+        "SELECT date_trunc('day', created_at), count(*) FROM orders GROUP BY 1",
+        "SELECT * FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 5",
+        "SELECT * FROM hypopg_list_indexes",
+        # Profile E simulates indexes with HypoPG directly; it must keep working.
+        "SELECT * FROM hypopg_create_index('CREATE INDEX ON orders (user_id)')",
+        "SELECT hypopg_reset()",
+    ],
+)
+def test_ordinary_diagnostic_queries_stay_allowed(sql: str) -> None:
+    assert analyze_sql(sql).kind == StatementKind.READ
