@@ -4,6 +4,10 @@
 
 **面向 AI Agent 设计的 PostgreSQL 慢查询诊断 MCP Server，以及一个多模型“工具设计消融”基准测试。**
 
+**[▶ 在线体验演示](https://yyyyyyyc123.github.io/pg-diag-mcp/)**：在浏览器里看 AI 通过真实工具一步步诊断慢 SQL，无需安装。
+
+[![慢 SQL 诊断台：AI 的工具调用轨迹、标明出处的指标与最终给出的改写](docs/images/web-console-main.png)](https://yyyyyyyc123.github.io/pg-diag-mcp/)
+
 > 核心问题：一个又快又便宜的模型，配上精心设计的粗粒度诊断工具，能否胜过只拿到原始 `execute_sql` 的旗舰模型？
 
 完整的架构、M0–M3 实验设计、安全约束与统计方法见 [`docs/DESIGN.md`](docs/DESIGN.md)（英文）。本文是英文 README 的精简中文版；数字与结论以英文版和 [`results/m3-blind/`](results/m3-blind/) 中的原始数据为准。
@@ -46,6 +50,10 @@ uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.
 **[▶ 在线体验演示](https://yyyyyyyc123.github.io/pg-diag-mcp/)**：在浏览器里回放 4 次录好的诊断，无需安装。
 
 一个本地页面，把诊断过程一步步摊开：AI 每调用一次真实工具，就出一张证据卡（执行计划热点、参数倾斜采样、HypoPG 代价对比、改写等价校验、最终结论）。页面上每个数字都标明出处：只读事务内实测、HypoPG 规划器估算、评测程序在隔离克隆库上实测，或者"单次运行，仅供参考"。
+
+![深色主题：EXPLAIN ANALYZE 计划的热点节点，标出行数估算偏差](docs/images/web-console-dark.png)
+
+*深色主题：同一次诊断中 `EXPLAIN ANALYZE` 计划的热点节点，行数估算偏差会被标出来。*
 
 ### 1. 零门槛体验：不连库、不配 Key
 

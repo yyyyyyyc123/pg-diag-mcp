@@ -4,6 +4,10 @@ English | [简体中文](README.zh-CN.md)
 
 **Agent-ergonomic PostgreSQL slow-query diagnostic MCP Server + Multi-Model Tool-Design Ablation Benchmark.**
 
+**[▶ Try the online demo](https://yyyyyyyc123.github.io/pg-diag-mcp/)**: watch an AI diagnose a slow query step by step through the real tools, in your browser, no install.
+
+[![Slow-SQL web console: the AI's tool-call trace, metrics labelled by their source, and the submitted rewrite](docs/images/web-console-main.png)](https://yyyyyyyc123.github.io/pg-diag-mcp/)
+
 > Can a fast, inexpensive model armed with well-designed coarse-grained diagnostic tools outperform a frontier model given only raw `execute_sql`?
 
 Full architecture, M0–M3 experimental design, safety invariants, and statistical methodology are documented in [`docs/DESIGN.md`](docs/DESIGN.md).
@@ -65,6 +69,10 @@ hot spots, parameter-skew sampling, HypoPG cost comparison, rewrite equivalence 
 submitted fix), with every number labelled by where it comes from: *measured in a read-only
 transaction*, *HypoPG planner estimate*, *measured by the grader on an isolated clone*, or
 *single run, indicative only*.
+
+![Dark theme: hot nodes of an EXPLAIN ANALYZE plan, with row-estimate errors flagged](docs/images/web-console-dark.png)
+
+*Dark theme: the hot nodes of an `EXPLAIN ANALYZE` plan from the same diagnosis, with row-estimate errors flagged.*
 
 ### 1. Try it with nothing configured
 
