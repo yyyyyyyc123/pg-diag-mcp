@@ -58,6 +58,8 @@ Environment variables: [`.env.example`](.env.example). Options: `--profile A..E`
 
 ## Web Console (local)
 
+**[▶ Try the online demo](https://yyyyyyyc123.github.io/pg-diag-mcp/)**: four recorded diagnoses replayed in your browser, no install.
+
 A local page that shows a diagnosis step by step: one evidence card per real tool call (plan
 hot spots, parameter-skew sampling, HypoPG cost comparison, rewrite equivalence check, the
 submitted fix), with every number labelled by where it comes from: *measured in a read-only

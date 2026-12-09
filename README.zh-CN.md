@@ -43,6 +43,8 @@ uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.
 
 ## 本地 Web 诊断台
 
+**[▶ 在线体验演示](https://yyyyyyyc123.github.io/pg-diag-mcp/)**：在浏览器里回放 4 次录好的诊断，无需安装。
+
 一个本地页面，把诊断过程一步步摊开：AI 每调用一次真实工具，就出一张证据卡（执行计划热点、参数倾斜采样、HypoPG 代价对比、改写等价校验、最终结论）。页面上每个数字都标明出处：只读事务内实测、HypoPG 规划器估算、评测程序在隔离克隆库上实测，或者"单次运行，仅供参考"。
 
 ### 1. 零门槛体验：不连库、不配 Key
