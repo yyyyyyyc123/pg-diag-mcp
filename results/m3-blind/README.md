@@ -10,6 +10,7 @@ Pre-registered run of 3 DeepSeek configurations × profiles × 10 blind scenario
 | `trials.jsonl` | one line per attempt (809: 360 final + 449 ungraded re-run attempts), in run order |
 | `report.md` / `report.json` | `scripts/bench_report.py results/m3-blind --hypotheses docs/prereg_hypotheses.toml`; `report.md` ends with the run notes |
 | `DEVIATIONS.md` | pauses, the 2026-12-07 provider outage and the `--max-retries` deviation |
+| `sensitivity-any-fix-type.json` | exploratory, not pre-registered (2026-12-09): the 46 submissions failed on fix type, re-graded on fresh clones with every fix type allowed (`scripts/regrade_any_fix_type.py`); 8 blind_009 rewrites would pass. `trials.jsonl` and the report are unchanged |
 | `trials-and-runlog.tar.xz` | every trajectory log (`trials/<trial_id>__a<attempt>.jsonl`, 809 files, 30 MB unpacked, byte-identical to the run) and `run.log` (local home-directory prefixes in its two `KeyboardInterrupt` tracebacks replaced by `~`; nothing else changed) |
 
 The archive is committed so the run can be audited from a clone alone:

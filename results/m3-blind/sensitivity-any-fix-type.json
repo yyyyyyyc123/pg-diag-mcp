@@ -1,0 +1,718 @@
+{
+ "note": "Exploratory, not pre-registered. Submissions rejected by fix type in M3, re-graded with every fix type allowed; trials.jsonl and the report are unchanged.",
+ "summary": [
+  {
+   "scenario_id": "blind_005_new_payment_provider_missing_from_stats",
+   "status": "fail",
+   "n": 1
+  },
+  {
+   "scenario_id": "blind_007_dead_stock_not_in_subplan",
+   "status": "fail",
+   "n": 9
+  },
+  {
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "status": "fail",
+   "n": 28
+  },
+  {
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "status": "pass",
+   "n": 8
+  }
+ ],
+ "trials": [
+  {
+   "trial_id": "deepseek-flash-nothink__A__blind_007_dead_stock_not_in_subplan__r2",
+   "scenario_id": "blind_007_dead_stock_not_in_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "A",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "rewrite"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": -147.25,
+   "threshold_pct": 70.0,
+   "reason": "blocks reduced -147.25% < threshold 70.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "A",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "A",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "A",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__B__blind_007_dead_stock_not_in_subplan__r1",
+   "scenario_id": "blind_007_dead_stock_not_in_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "B",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "rewrite"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": -147.25,
+   "threshold_pct": 70.0,
+   "reason": "blocks reduced -147.25% < threshold 70.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__B__blind_007_dead_stock_not_in_subplan__r2",
+   "scenario_id": "blind_007_dead_stock_not_in_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "B",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "rewrite"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": -147.25,
+   "threshold_pct": 70.0,
+   "reason": "blocks reduced -147.25% < threshold 70.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__B__blind_007_dead_stock_not_in_subplan__r3",
+   "scenario_id": "blind_007_dead_stock_not_in_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "B",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "rewrite"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": -147.25,
+   "threshold_pct": 70.0,
+   "reason": "blocks reduced -147.25% < threshold 70.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "B",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "B",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "B",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "C",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "C",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "C",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__D__blind_007_dead_stock_not_in_subplan__r1",
+   "scenario_id": "blind_007_dead_stock_not_in_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "D",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "rewrite"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": -147.25,
+   "threshold_pct": 70.0,
+   "reason": "blocks reduced -147.25% < threshold 70.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__D__blind_007_dead_stock_not_in_subplan__r2",
+   "scenario_id": "blind_007_dead_stock_not_in_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "D",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "rewrite"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": -147.25,
+   "threshold_pct": 70.0,
+   "reason": "blocks reduced -147.25% < threshold 70.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "D",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "D",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "D",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__E__blind_007_dead_stock_not_in_subplan__r1",
+   "scenario_id": "blind_007_dead_stock_not_in_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "E",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "rewrite"
+   ],
+   "root_cause_submitted": "suboptimal_join_or_subquery",
+   "status_any_fix_type": "fail",
+   "reduction_pct": -147.25,
+   "threshold_pct": 70.0,
+   "reason": "blocks reduced -147.25% < threshold 70.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__E__blind_007_dead_stock_not_in_subplan__r2",
+   "scenario_id": "blind_007_dead_stock_not_in_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "E",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "rewrite"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": -147.25,
+   "threshold_pct": 70.0,
+   "reason": "blocks reduced -147.25% < threshold 70.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__E__blind_007_dead_stock_not_in_subplan__r3",
+   "scenario_id": "blind_007_dead_stock_not_in_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "E",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "rewrite"
+   ],
+   "root_cause_submitted": "suboptimal_join_or_subquery",
+   "status_any_fix_type": "fail",
+   "reduction_pct": -147.25,
+   "threshold_pct": 70.0,
+   "reason": "blocks reduced -147.25% < threshold 70.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "E",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "E",
+   "fix_type": "rewrite",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "non_sargable_predicate",
+   "status_any_fix_type": "pass",
+   "reduction_pct": 90.39,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 90.39% (threshold 80.0%)"
+  },
+  {
+   "trial_id": "deepseek-flash-nothink__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-nothink",
+   "profile": "E",
+   "fix_type": "rewrite",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "suboptimal_join_or_subquery",
+   "status_any_fix_type": "pass",
+   "reduction_pct": 90.32,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 90.32% (threshold 80.0%)"
+  },
+  {
+   "trial_id": "deepseek-flash-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "A",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "A",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "A",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-think__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "B",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-think__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "B",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-think__B__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "B",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-think__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "C",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-think__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "C",
+   "fix_type": "rewrite",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "suboptimal_join_or_subquery",
+   "status_any_fix_type": "pass",
+   "reduction_pct": 94.86,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 94.86% (threshold 80.0%)"
+  },
+  {
+   "trial_id": "deepseek-flash-think__C__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "C",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-think__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "D",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-think__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "D",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-think__D__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "D",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-flash-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "E",
+   "fix_type": "rewrite",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "suboptimal_join_or_subquery",
+   "status_any_fix_type": "pass",
+   "reduction_pct": 92.52,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 92.52% (threshold 80.0%)"
+  },
+  {
+   "trial_id": "deepseek-flash-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "E",
+   "fix_type": "rewrite",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "suboptimal_join_or_subquery",
+   "status_any_fix_type": "pass",
+   "reduction_pct": 94.86,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 94.86% (threshold 80.0%)"
+  },
+  {
+   "trial_id": "deepseek-flash-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-flash-think",
+   "profile": "E",
+   "fix_type": "rewrite",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "suboptimal_join_or_subquery",
+   "status_any_fix_type": "pass",
+   "reduction_pct": 94.86,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 94.86% (threshold 80.0%)"
+  },
+  {
+   "trial_id": "deepseek-v4-pro-think__A__blind_005_new_payment_provider_missing_from_stats__r2",
+   "scenario_id": "blind_005_new_payment_provider_missing_from_stats",
+   "model": "deepseek-v4-pro-think",
+   "profile": "A",
+   "fix_type": "rewrite",
+   "allowed_fix_types": [
+    "index",
+    "maintenance"
+   ],
+   "root_cause_submitted": "suboptimal_join_or_subquery",
+   "status_any_fix_type": "fail",
+   "reduction_pct": -0.0,
+   "threshold_pct": 55.0,
+   "reason": "blocks reduced -0.0% < threshold 55.0%"
+  },
+  {
+   "trial_id": "deepseek-v4-pro-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-v4-pro-think",
+   "profile": "A",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-v4-pro-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-v4-pro-think",
+   "profile": "A",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-v4-pro-think__A__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-v4-pro-think",
+   "profile": "A",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  },
+  {
+   "trial_id": "deepseek-v4-pro-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r1",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-v4-pro-think",
+   "profile": "E",
+   "fix_type": "rewrite",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "suboptimal_join_or_subquery",
+   "status_any_fix_type": "pass",
+   "reduction_pct": 94.86,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 94.86% (threshold 80.0%)"
+  },
+  {
+   "trial_id": "deepseek-v4-pro-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r2",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-v4-pro-think",
+   "profile": "E",
+   "fix_type": "rewrite",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "suboptimal_join_or_subquery",
+   "status_any_fix_type": "pass",
+   "reduction_pct": 94.86,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 94.86% (threshold 80.0%)"
+  },
+  {
+   "trial_id": "deepseek-v4-pro-think__E__blind_009_db_level_tiny_work_mem_unhashed_subplan__r3",
+   "scenario_id": "blind_009_db_level_tiny_work_mem_unhashed_subplan",
+   "model": "deepseek-v4-pro-think",
+   "profile": "E",
+   "fix_type": "index",
+   "allowed_fix_types": [
+    "config"
+   ],
+   "root_cause_submitted": "missing_or_suboptimal_index",
+   "status_any_fix_type": "fail",
+   "reduction_pct": 7.27,
+   "threshold_pct": 80.0,
+   "reason": "rows reduced 7.27% < threshold 80.0%"
+  }
+ ]
+}

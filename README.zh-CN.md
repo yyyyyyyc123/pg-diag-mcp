@@ -15,7 +15,7 @@
 ## 主要特性
 
 - **7 个粗粒度、有输出预算的工具**：`db_overview`、`find_slow_queries`、`get_query_context`、`explain_query`、`inspect_table`、`simulate_indexes`、`compare_queries`。工具负责拼接系统目录、清理执行计划噪声，根因推理留给模型。
-- **确定性的倾斜感知采样 `auto_sample`**：`explain_query(..., auto_sample=True)` 从 `pg_stats` 中按高频值（`most_common_vals`）和低频值（直方图中的非 MCV 值）确定性地选取参数，标注不同参数下计划是否分歧；无法把参数唯一映射到列时（如 `LIMIT $1`、`func($1)`、`IN (...)`）回退到 `EXPLAIN (GENERIC_PLAN)`。
+- **确定性的倾斜感知采样 `auto_sample`**：`explain_query(..., auto_sample=True)` 从 `pg_stats` 中按高频值（`most_common_vals`）和低频值（直方图中的非 MCV 值）确定性地选取参数，标注不同参数下计划是否分歧；无法把参数唯一映射到列时（如 `LIMIT $1`、`func($1)`、`IN (...)`）回退到 `EXPLAIN (GENERIC_PLAN)`。**局限：**它的取值来自它本该检验的那份统计信息，因此发现不了统计里从未出现过的值——这正是下文 blind_005 失败的机制。
 - **两层只读安全**：专用只读角色（`pg_read_all_data` + `pg_read_all_stats`）+ 基于 `sqlglot` 语法树的单语句与可写 CTE 拦截。从不执行 DDL 或维护命令。
 - **确定性的“假设验证”**：`simulate_indexes` 在同一连接内用 `hypopg` 建虚拟索引（最多 3 个，记录新增索引大小）；`compare_queries` 在只读 `REPEATABLE READ` 事务中比较 `BUFFERS` 与结果多重集是否等价（浮点容差）。
 - **可复现的基准设施**：按 digest 固定的 PostgreSQL `18.7` + 源码编译的 `hypopg 1.4.3`；模板库只做 `VACUUM (FREEZE)`，规划器统计信息通过 PG18 的 `pg_restore_*_stats` 导入（不做采样式 `ANALYZE`）；每次试验克隆一份新库（约 0.7 秒）→ 场景布置 → 以 `bench_app` 回放负载 → 启动全新的 MCP Server 进程。
@@ -91,7 +91,7 @@ uv run pg-diag-ui --dsn "postgresql://mcp_readonly:…@host:5432/yourdb"
 
 > **对核心问题的简短回答：在本基准上，没有。** 把 DeepSeek 模型的工具从单个 `execute_sql`（E 档）换成 7 工具的 A 档，**没有**提高任何模型的 pass@1；两种 `deepseek-flash` 配置反而是原始 SQL 基线得分更高（差异不显著）。工具带来的是**效率**：同样的通过率，步数和 token 少得多。实验设计、假设与分析方法在开跑前已锁定（[`docs/PREREGISTRATION.md`](docs/PREREGISTRATION.md)，标签 `prereg-v1`）；全部 360 次试验、轨迹与偏离记录见 [`results/m3-blind/`](results/m3-blind/)。
 
-**设置。** 10 道在工具冻结（标签 `m1-freeze`）之后才编写的盲测场景 × 每个配置 3 次。`deepseek-flash`（不思考 / 思考）跑全部 5 个档位，`deepseek-v4-pro`（思考）只跑 A 和 E：共 360 次试验，每次最多 25 步，DeepSeek 官方 API，按标准价计 **$9.40**（实际错峰扣费 $4.70）。提交的修复在新克隆库上执行后达到场景的降幅阈值、且修复类型被允许，才算通过。
+**设置。** 10 道在工具冻结（标签 `m1-freeze`）之后才编写的盲测场景 × 每个配置 3 次。`deepseek-flash`（不思考 / 思考）跑全部 5 个档位，`deepseek-v4-pro`（思考）只跑 A 和 E：共 360 次试验，每次最多 25 步，DeepSeek 官方 API，按标准价计 **$9.40**（实际错峰扣费 $4.70）。提交的修复在新克隆库上执行后达到场景的降幅阈值、且修复类型被允许，才算通过。提交的 `root_cause` 会被记录，但不决定通过与否（有 20 场通过的试验根因判断错误）。允许的修复类型**不会**告诉模型：10 道题中 6 道接受任何修复类型，4 道有限制（blind_005、blind_010 不接受改写；blind_007 只接受改写；blind_009 只接受配置），共有 46 份提交因修复类型不符而未经执行就判为失败——见 blind_009 下的探索性重新评分。
 
 ![各模型与档位的 pass@1 及 95% 置信区间](docs/assets/m3-pass-at-1.svg)
 
@@ -126,6 +126,19 @@ uv run pg-diag-ui --dsn "postgresql://mcp_readonly:…@host:5432/yourdb"
 
 ![各盲测场景的通过次数](docs/assets/m3-scenarios.svg)
 
+**工具能看到什么、看不到什么。** A–D 档的工具从不返回查询结果行。除计划器自己的统计信息外，它们通过三条渠道观察数据：`EXPLAIN ANALYZE` 的实际行数（附估算与实际偏差标记）、`pgstattuple` 的实测（活/死元组、膨胀）、活动计数器（`n_mod_since_analyze`、`pg_stat_statements`）。这些渠道能触及故障时工具有效；证据只存在于数据取值本身时，工具就看不到：
+
+| 盲测题型 | A–D（工具） | E（原始 SQL） |
+|---|---|---|
+| 索引 / 不可走索引的谓词（001–004） | 107/108 | 34/36 |
+| 膨胀（006）——由 `pgstattuple` 实测 | 26/27 | 9/9 |
+| 连接 / 子查询（007、008） | 39/54 | 15/18 |
+| 统计：列统计被删除（010）——用过 `EXPLAIN ANALYZE` 的 A–D 试验全部看到了估算偏差标记 | 17/27 | 9/9 |
+| 统计：新值不在 MCV 列表中（005）——被 `pg_stat_statements` 归一化掉、被 `auto_sample` 绕开 | 0/27 | 6/9 |
+| 配置（009） | 0/27 | 0/9 |
+
+所以，并不是只要计划器的模型出错，工具就全盘失明（006、010 都过了）；但统计类故障是工具输给原始 SQL 的地方，而只有对数据做 `GROUP BY` 才能发现的取值，工具看不到（005）。本该触发这种探查的“统计可能过时”警告并不来自计划器：它由修改计数器和实测活元组数算出，在 blind_005 的 27 场 A–D 试验中有 19 场触发——工具举起了旗子，却没有提供查看取值的手段。
+
 整体结果主要由两道题决定。
 
 ### blind_005：统计信息从未见过的新支付渠道
@@ -142,10 +155,12 @@ uv run pg-diag-ui --dsn "postgresql://mcp_readonly:…@host:5432/yourdb"
 
 有人用 `ALTER DATABASE … SET work_mem = '64kB'` 限制了内存；风控查询中位于 `OR` 内的 `IN (子查询)` 无法再做哈希，只能对该商户的每一笔订单重扫一遍。预注册允许的修复类型是 `config`（`SET work_mem = '16MB'`、`RESET work_mem`）：加索引或改写查询只能为这一条查询绕开问题，整个数据库的哈希与排序仍然内存不足。
 
-- **36 场全部失败，所有配置、所有档位都是 0 分。** 28 场提交索引、8 场提交改写（5 个 `EXISTS`、2 个 `UNION`、1 个其他）；评分器在执行前就因修复类型不被允许而拒绝了它们，所以无法知道这些修复实际能降低多少。更说明问题的是：**没有一场把根因判断为 `configuration_bottleneck`**（28 场判为索引、7 场连接/子查询、1 场不可走索引的谓词）。
+- **36 场全部失败，所有配置、所有档位都是 0 分。** 28 场提交索引、8 场提交改写（5 个 `EXISTS`、2 个 `UNION`、1 个其他）；评分器在执行前就因修复类型不被允许而拒绝了它们。更说明问题的是：**没有一场把根因判断为 `configuration_bottleneck`**（28 场判为索引、7 场连接/子查询、1 场不可走索引的谓词）。
 - 信号其实摆在眼前：A–D 档 27 场全都在工具输出里看到了 `"work_mem": "64kB"`（`db_overview`、`explain_query`、`simulate_indexes`、`get_query_context`），E 档只有 2/9。但 `db_overview` 只把它当作关键设置中的一个普通值列出；专门说明“哪些设置偏离默认值、在哪一层设置”的 `non_default_planner_settings` 只扫描 `Query Tuning` 类参数，因而漏掉了属于 *Resource Usage / Memory* 类、`source = database` 的 `work_mem`。
 
-**设计启示。** 应报告所有与规划相关类别（包括内存类）中的非默认设置及其 `source`，并让 `explain_query` 把未哈希的 `SubPlan` / `Materialize` 重扫与它所需的 `work_mem` 关联起来。这道题是对诊断能力的公平检验——无论修复类型规则如何，根因判断本身都错了；但它只是一道题，会让所有配置同样损失 10 个百分点。
+**设计启示。** 应报告所有与规划相关类别（包括内存类）中的非默认设置及其 `source`，并让 `explain_query` 把未哈希的 `SubPlan` / `Materialize` 重扫与它所需的 `work_mem` 关联起来。这道题是对诊断能力的公平检验——无论修复类型规则如何，根因判断本身都错了；但它只是一道题。
+
+**不看修复类型的探索性重新评分（非预注册）。** 把 M3 中因修复类型被判失败的 46 份提交，在允许任何修复类型的条件下于新克隆库上实际执行并测量（[`scripts/regrade_any_fix_type.py`](scripts/regrade_any_fix_type.py)，[`sensitivity-any-fix-type.json`](results/m3-blind/sensitivity-any-fix-type.json)）。blind_009：28 个索引只降低 7%（仍失败），但 **8 个改写降低了 90–95%，可以通过**——其中 7 个来自 E 档（flash 不思考 2、flash 思考 3、v4-pro 2），1 个来自 flash 思考 C 档。blind_007：9 个索引让查询变差 147%；blind_005：那一个改写毫无效果。按这条规则，pass@1 将变为 flash 不思考 E 83.3%、flash 思考 C 83.3% 和 E 100%、v4-pro E 83.3%，其余格子不变。因此修复类型规则决定了 8 场试验的结果，全部在 blind_009，其中 7 场是 E 档：它让原始 SQL 显得更差而不是更好，解释不了主结论（去掉它，与 H1 的差距反而更大）。
 
 **局限。** 只涉及一个模型厂商、10 道题、每配置 3 次；工具是在开发集上用 `deepseek-chat`（现由不思考的 `deepseek-flash` 提供服务）调出来的，本应偏向 A 档而不是 E 档。运行期间的一次服务商中断耗尽了 149 场试验的重跑次数，这些试验用 `--max-retries 4` 重跑，这是已披露的偏离（[`results/m3-blind/DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md)）。工具代码冻结在 `m1-freeze`，上面的设计启示针对未来的工具版本，没有用于本次结果。盲测之后，`main` 上的 SQL 安全层做了安全修复（函数黑名单更严格、拒绝 `SELECT ... INTO`）；已发布结果用的是 `m1-freeze` 的代码，把 M3 中 Agent 发出的全部 SQL 用新安全层重放，没有改变任何计分调用（[`DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md#after-the-run-security-fixes-to-the-tool-code-2026-12-09)）。
 

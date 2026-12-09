@@ -15,7 +15,7 @@ Full architecture, M0–M3 experimental design, safety invariants, and statistic
 ## Highlights
 
 - **7 Coarse-Grained, Context-Budgeted Tools** (`db_overview`, `find_slow_queries`, `get_query_context`, `explain_query`, `inspect_table`, `simulate_indexes`, `compare_queries`) — tools eliminate mechanical catalog stitching and plan noise while leaving root-cause reasoning to the model.
-- **Deterministic Skew-Aware `auto_sample`**: `explain_query(..., auto_sample=True)` deterministically samples high-frequency (`most_common_vals`) and low-frequency (`histogram_bounds` non-MCV) parameter bindings from `pg_stats` without randomness, annotates plan divergence, and falls back to `EXPLAIN (GENERIC_PLAN)` (`sampling: "fallback_generic"`) when `sqlglot` cannot unambiguously map a parameter to a column (`LIMIT $1`, `func($1)`, `IN (...)`).
+- **Deterministic Skew-Aware `auto_sample`**: `explain_query(..., auto_sample=True)` deterministically samples high-frequency (`most_common_vals`) and low-frequency (`histogram_bounds` non-MCV) parameter bindings from `pg_stats` without randomness, annotates plan divergence, and falls back to `EXPLAIN (GENERIC_PLAN)` (`sampling: "fallback_generic"`) when `sqlglot` cannot unambiguously map a parameter to a column (`LIMIT $1`, `func($1)`, `IN (...)`). **Limit:** its bindings come from the same statistics it is meant to check, so it cannot surface a value the statistics have never seen — the mechanism behind blind_005 below.
 - **Two-Layer Read-Only Safety**: Dedicated read-only PostgreSQL role (`pg_read_all_data` + `pg_read_all_stats`) + `sqlglot` AST single-statement & writable-CTE guard. Never executes DDL or maintenance commands.
 - **Deterministic What-If Verification**:
   - `simulate_indexes`: Same-connection zero-disk virtual index verification via `hypopg` (capped at max 3 candidate indexes, tracking added index byte size).
@@ -154,7 +154,12 @@ Scenarios live in `scenarios/<dev|blind>/<id>/scenario.toml`; the format, setup 
 without and with thinking on all five profiles, `deepseek-v4-pro` with thinking on A and E: 360
 trials, 25 steps max, DeepSeek first-party API, **$9.40** at standard price ($4.70 billed off-peak).
 A trial passes when the submitted fix, executed on a fresh clone, reaches the scenario's
-reduction threshold (shared + temp buffers, or rows) with an allowed fix type.
+reduction threshold (shared + temp buffers, or rows) with an allowed fix type. The submitted
+`root_cause` is recorded but does not decide pass/fail (20 passes named a wrong one). The allowed
+fix types are **not** shown to the model: 6 of the 10 scenarios accept any fix type, 4 restrict it
+(blind_005, blind_010: no rewrite; blind_007: rewrite only; blind_009: config only), and 46
+submissions were failed on fix type without being executed — see the exploratory re-grade under
+blind_009.
 
 ![pass@1 with 95% CI per model and profile](docs/assets/m3-pass-at-1.svg)
 
@@ -198,6 +203,28 @@ models is the opposite of H1.
 
 ![Passes per scenario](docs/assets/m3-scenarios.svg)
 
+**What the tools can and cannot see.** The A–D tools never return result rows. They observe the
+data through three channels besides the planner's own statistics: `EXPLAIN ANALYZE` actual row
+counts (with estimate-vs-actual mismatch flags), `pgstattuple` measurements (live/dead tuples,
+bloat), and activity counters (`n_mod_since_analyze`, `pg_stat_statements`). Where those channels
+reach the fault, the tools work; where the evidence lives only in the data values, they do not:
+
+| Scenario type (blind) | A–D (tools) | E (raw SQL) |
+|---|---|---|
+| index / non-sargable predicate (001–004) | 107/108 | 34/36 |
+| bloat (006) — measured by `pgstattuple` | 26/27 | 9/9 |
+| join / subquery (007, 008) | 39/54 | 15/18 |
+| statistics: dropped column statistics (010) — `EXPLAIN ANALYZE` flagged the misestimate in every A–D run that used it | 17/27 | 9/9 |
+| statistics: a value missing from the MCV list (005) — normalized away by `pg_stat_statements`, sampled around by `auto_sample` | 0/27 | 6/9 |
+| configuration (009) | 0/27 | 0/9 |
+
+So the tools are not blind to every fault in which the planner's model is wrong (006, 010), but
+statistics faults are where they lose to raw SQL, and a value that only a `GROUP BY` over the data
+reveals is invisible to them (005). The stale-statistics warning that should trigger such a probe
+does not come from the planner: it is computed from the modification counters and the measured
+live-tuple count, and it fired in 19 of the 27 A–D runs of blind_005 — the tools raised the flag
+but offered no way to look at the values.
+
 Two scenarios decide most of the picture.
 
 ### blind_005 — a new payment provider the statistics have never seen
@@ -235,8 +262,8 @@ merchant. The pre-registered fix type is `config` (`SET work_mem = '16MB'`, `RES
 an index or a rewrite only routes around a database-wide starvation of every hash and sort.
 
 - **0 of 36 trials passed — every configuration and profile.** 28 submitted an index, 8 a rewrite
-  (5 `EXISTS`, 2 `UNION`, 1 other); the grader rejected all 36 by fix type before executing them,
-  so it is unknown how much they would have reduced. More telling: **no trial named
+  (5 `EXISTS`, 2 `UNION`, 1 other); the grader rejected all 36 by fix type before executing them.
+  More telling: **no trial named
   `configuration_bottleneck` as the root cause** (28 index, 7 join/subquery, 1 non-sargable).
 - The signal was on screen: all 27 A–D runs saw `"work_mem": "64kB"` in tool output (`db_overview`,
   `explain_query`, `simulate_indexes`, `get_query_context`), E runs only 2 of 9. But `db_overview` lists it as
@@ -248,8 +275,19 @@ an index or a rewrite only routes around a database-wide starvation of every has
 **Design lesson.** Report non-default settings from every planner-relevant category (memory
 included) with their `source`, and let `explain_query` connect a non-hashed `SubPlan` /
 `Materialize` rescan to the `work_mem` it needed. The scenario is a fair test of diagnosis — the
-root-cause answers were wrong regardless of the fix-type rule — but it is one scenario, and it
-pulls every configuration down by the same 10 points.
+root-cause answers were wrong regardless of the fix-type rule — but it is one scenario.
+
+**Exploratory re-grade without the fix-type rule (not pre-registered).** The 46 submissions failed
+on fix type in M3 were executed and measured on fresh clones with every fix type allowed
+([`scripts/regrade_any_fix_type.py`](scripts/regrade_any_fix_type.py),
+[`sensitivity-any-fix-type.json`](results/m3-blind/sensitivity-any-fix-type.json)). blind_009: the 28 indexes reduce the work by
+7% (still fail), but **the 8 rewrites reduce it by 90–95% and would pass** — 7 of them from
+profile E (flash no-think 2, flash think 3, v4-pro 2), 1 from flash think C. blind_007: the 9
+indexes make the query 147% worse; blind_005: the one rewrite changes nothing. Under this rule,
+pass@1 would be flash no-think E 83.3%, flash think C 83.3% and E 100%, v4-pro E 83.3%; every
+other cell is unchanged. The fix-type rule therefore decided 8 trials, all in blind_009, and 7
+of them were E trials: it made raw SQL look worse, not better, so it does not explain the
+headline result (dropping it widens the gap against H1).
 
 **Limitations.** One provider family, 10 scenarios, K = 3; the tools were tuned on dev-set
 dry runs of `deepseek-chat` (now served as `deepseek-flash` without thinking), which should have
