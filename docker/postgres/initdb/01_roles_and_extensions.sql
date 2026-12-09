@@ -4,21 +4,26 @@
 -- role `mcp_readonly` as the primary database-level safety boundary.
 -- ---------------------------------------------------------------------------
 
+-- Passwords come from the container environment (docker-compose.yml: MCP_READONLY_PASSWORD,
+-- BENCH_APP_PASSWORD), with the public defaults of this repository when unset. They are applied
+-- when the data volume is first initialized; to change them later use ALTER ROLE ... PASSWORD.
+\getenv ro_password MCP_READONLY_PASSWORD
+\if :{?ro_password}
+\else
+\set ro_password 'mcp_readonly_pass'
+\endif
+\getenv app_password BENCH_APP_PASSWORD
+\if :{?app_password}
+\else
+\set app_password 'bench_app_pass'
+\endif
+
 -- 1. Create the read-only MCP diagnostic role (First Line of Defense)
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_readonly') THEN
-        CREATE ROLE mcp_readonly WITH
-            LOGIN
-            PASSWORD 'mcp_readonly_pass'
-            NOSUPERUSER
-            NOCREATEDB
-            NOCREATEROLE
-            NOREPLICATION
-            NOBYPASSRLS;
-    END IF;
-END
-$$;
+SELECT format(
+    'CREATE ROLE mcp_readonly WITH LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE '
+    'NOREPLICATION NOBYPASSRLS', :'ro_password')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_readonly')
+\gexec
 
 -- Grant read-only access across all user tables & statistics
 GRANT pg_read_all_data TO mcp_readonly;
@@ -43,20 +48,11 @@ ALTER ROLE mcp_readonly SET idle_in_transaction_session_timeout = '30s';
 --     user distinct from mcp_readonly (find_slow_queries hides the caller's own statements).
 --     The runner also re-applies this idempotently (TemplateCloneManager.ensure_bench_roles),
 --     so existing data volumes do not need to be re-initialized.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bench_app') THEN
-        CREATE ROLE bench_app WITH
-            LOGIN
-            PASSWORD 'bench_app_pass'
-            NOSUPERUSER
-            NOCREATEDB
-            NOCREATEROLE
-            NOREPLICATION
-            NOBYPASSRLS;
-    END IF;
-END
-$$;
+SELECT format(
+    'CREATE ROLE bench_app WITH LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE '
+    'NOREPLICATION NOBYPASSRLS', :'app_password')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bench_app')
+\gexec
 GRANT pg_read_all_data TO bench_app;
 ALTER ROLE bench_app SET statement_timeout = '60s';
 

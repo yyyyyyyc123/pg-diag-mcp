@@ -56,6 +56,11 @@ docker compose up -d
 uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/bench_template"
 ```
 
+The benchmark database is published on `127.0.0.1` only, and its default passwords are public
+(they are in this repository): keep it that way, or set `PG_BIND` and new passwords in `.env`
+before exposing it (see [`.env.example`](.env.example)). It is a local test database, not a
+template for production.
+
 Client configuration for **Claude Desktop, Claude Code and Cursor**: [`examples/mcp/`](examples/mcp/).
 Environment variables: [`.env.example`](.env.example). Options: `--profile A..E`,
 `--statement-timeout-ms`, `--transport stdio|sse|streamable-http`.

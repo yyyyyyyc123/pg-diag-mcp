@@ -41,6 +41,9 @@ docker compose up -d
 uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/bench_template"
 ```
 
+基准数据库只发布在 `127.0.0.1` 上，默认口令是公开的（就在本仓库里）：请保持这样；确需对外开放时，
+先在 `.env` 里设置 `PG_BIND` 和新口令（见 [`.env.example`](.env.example)）。它是本地测试库，不是生产配置模板。
+
 - **Claude Desktop / Claude Code / Cursor** 的接入配置：[`examples/mcp/`](examples/mcp/)
 - 环境变量模板：[`.env.example`](.env.example)（复制为 `.env`，该文件已被 git 忽略）
 - 常用参数：`--profile A..E`、`--statement-timeout-ms`、`--transport stdio|sse|streamable-http`

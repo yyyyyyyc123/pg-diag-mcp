@@ -6,12 +6,18 @@ services:
     image: ${PG_SNAPSHOT_IMAGE:-pg-diag-mcp-postgres:18.7}
     container_name: pg-diag-mcp-db
     command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    # Local benchmark database: published on the loopback interface only, so nothing outside
+    # this machine can reach it. The default passwords below are public (they are in this
+    # repository): set PG_BIND to another address only on a network you trust, and then also
+    # override the passwords in .env (they take effect when the data volume is first created).
     environment:
       POSTGRES_USER: bench_admin
-      POSTGRES_PASSWORD: bench_admin_pass
+      POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD:-bench_admin_pass}
       POSTGRES_DB: postgres
+      MCP_READONLY_PASSWORD: ${MCP_READONLY_PASSWORD:-mcp_readonly_pass}
+      BENCH_APP_PASSWORD: ${BENCH_APP_PASSWORD:-bench_app_pass}
     ports:
-      - "${PG_PORT:-54329}:5432"
+      - "${PG_BIND:-127.0.0.1}:${PG_PORT:-54329}:5432"
     shm_size: "1gb"
     volumes:
       - pg_diag_pg18_data:/var/lib/postgresql
