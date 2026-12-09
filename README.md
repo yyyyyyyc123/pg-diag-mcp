@@ -56,6 +56,60 @@ Client configuration for **Claude Desktop, Claude Code and Cursor**: [`examples/
 Environment variables: [`.env.example`](.env.example). Options: `--profile A..E`,
 `--statement-timeout-ms`, `--transport stdio|sse|streamable-http`.
 
+## Web Console (local)
+
+**[▶ Try the online demo](https://yyyyyyyc123.github.io/pg-diag-mcp/)**: four recorded diagnoses replayed in your browser, no install.
+
+A local page that shows a diagnosis step by step: one evidence card per real tool call (plan
+hot spots, parameter-skew sampling, HypoPG cost comparison, rewrite equivalence check, the
+submitted fix), with every number labelled by where it comes from: *measured in a read-only
+transaction*, *HypoPG planner estimate*, *measured by the grader on an isolated clone*, or
+*single run, indicative only*.
+
+### 1. Try it with nothing configured
+
+No database, no API key: replay recorded diagnoses and paste your own `EXPLAIN` output.
+
+```bash
+git clone https://github.com/yyyyyyyc123/pg-diag-mcp.git && cd pg-diag-mcp
+uv sync
+uv run pg-diag-ui            # then open http://127.0.0.1:8765
+```
+
+- **Replay** shows four real benchmark runs bundled with the package (DeepSeek, full tool set
+  `A`, four different root causes), each with the grader's verdict. To browse all 809 recorded
+  runs instead: `(cd results/m3-blind && tar -xJf trials-and-runlog.tar.xz)`.
+- **Paste execution plan** turns `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` output into a hot-node
+  view. It is parsed in the browser; nothing is sent anywhere.
+
+### 2. Live diagnosis on your own database
+
+The model calls the same seven MCP tools, through a real `pg-diag-mcp` server process, under
+the same system prompt as the benchmark. Use a read-only role, as for the MCP server above.
+
+```bash
+uv sync --extra web                     # adds LiteLLM, which talks to the model
+cp .env.example .env                    # set DEEPSEEK_API_KEY (or ANTHROPIC_API_KEY, see below)
+uv run pg-diag-ui --dsn "postgresql://mcp_readonly:…@host:5432/yourdb"
+```
+
+Pick a query from `pg_stat_statements`, paste one, or leave both empty to let the model find the
+costliest query itself. Each run is saved under `runs/web/` and shows up in replay. A run with
+`deepseek-flash-think` costs about $0.02. The database needs `pg_stat_statements` and `hypopg`
+(see the Docker setup above).
+
+**Changing the model.** `--model` takes a name from
+[`model_registry.toml`](src/pg_diag_mcp/bench/model_registry.toml): `deepseek-flash-think`
+(default), `deepseek-v4-pro-think`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`, …
+The key comes from the matching variable (`DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`). For another
+provider, copy the registry, add an entry with any [LiteLLM model id](https://docs.litellm.ai/docs/providers),
+and pass `--registry my_models.toml --model my-model`.
+
+Other options: `--port`, `--max-steps`, `--runs-dir`, `--results-dir`, `--env-file`
+(`uv run pg-diag-ui --help`). The console binds to `127.0.0.1` and has no authentication:
+it is a local tool, not a service to expose. `python -m pg_diag_mcp.web.export_demo -o demo.html`
+writes a self-contained page with recorded runs embedded, for hosting a static demo.
+
 ## Benchmark Scenarios (M2)
 
 ```bash

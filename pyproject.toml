@@ -35,6 +35,10 @@ bench = [
   "litellm>=1.55.0,<2",
   "matplotlib>=3.9.0,<4",
 ]
+web = [
+  # live diagnosis in the web console (python -m pg_diag_mcp.web); replay needs nothing extra
+  "litellm>=1.55.0,<2",
+]
 dev = [
   "pytest>=9.0.0,<10",
   "pytest-asyncio>=1.0.0,<2",
@@ -43,6 +47,7 @@ dev = [
 
 [project.scripts]
 pg-diag-mcp = "pg_diag_mcp.cli:main"
+pg-diag-ui = "pg_diag_mcp.web.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pg_diag_mcp"]

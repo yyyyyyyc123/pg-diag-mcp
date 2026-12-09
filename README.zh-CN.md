@@ -41,6 +41,41 @@ uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.
 - 环境变量模板：[`.env.example`](.env.example)（复制为 `.env`，该文件已被 git 忽略）
 - 常用参数：`--profile A..E`、`--statement-timeout-ms`、`--transport stdio|sse|streamable-http`
 
+## 本地 Web 诊断台
+
+**[▶ 在线体验演示](https://yyyyyyyc123.github.io/pg-diag-mcp/)**：在浏览器里回放 4 次录好的诊断，无需安装。
+
+一个本地页面，把诊断过程一步步摊开：AI 每调用一次真实工具，就出一张证据卡（执行计划热点、参数倾斜采样、HypoPG 代价对比、改写等价校验、最终结论）。页面上每个数字都标明出处：只读事务内实测、HypoPG 规划器估算、评测程序在隔离克隆库上实测，或者"单次运行，仅供参考"。
+
+### 1. 零门槛体验：不连库、不配 Key
+
+直接回放录好的诊断，或者粘贴你自己的 `EXPLAIN` 输出。
+
+```bash
+git clone https://github.com/yyyyyyyc123/pg-diag-mcp.git && cd pg-diag-mcp
+uv sync
+uv run pg-diag-ui            # 然后打开 http://127.0.0.1:8765
+```
+
+- **轨迹回放**：包里内置了 4 条真实的基准评测记录（DeepSeek、完整工具集 `A`、4 种不同根因），每条都附评测结论。想浏览全部 809 条记录，先解压：`(cd results/m3-blind && tar -xJf trials-and-runlog.tar.xz)`。
+- **粘贴执行计划**：把 `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` 的输出变成热点节点视图。解析在浏览器里完成，不会上传。
+
+### 2. 连自己的库跑实时诊断
+
+模型调用的是同样的 7 个 MCP 工具，经过一个真实的 `pg-diag-mcp` 服务进程，系统提示词也和基准评测一致。数据库账号请用只读角色，和上面的 MCP Server 一样。
+
+```bash
+uv sync --extra web                     # 装上 LiteLLM，用来调用模型
+cp .env.example .env                    # 填 DEEPSEEK_API_KEY（或 ANTHROPIC_API_KEY，见下）
+uv run pg-diag-ui --dsn "postgresql://mcp_readonly:…@host:5432/yourdb"
+```
+
+可以从 `pg_stat_statements` 里选一条查询，也可以粘贴一条；两样都不给，模型会自己找最耗资源的查询。每次运行都会保存到 `runs/web/`，之后能在回放里看到。用 `deepseek-flash-think` 跑一次大约 $0.02。数据库需要装 `pg_stat_statements` 和 `hypopg`（见上面的 Docker 环境）。
+
+**换模型**：`--model` 取 [`model_registry.toml`](src/pg_diag_mcp/bench/model_registry.toml) 里的名字，例如 `deepseek-flash-think`（默认）、`deepseek-v4-pro-think`、`claude-sonnet-5-5`、`claude-opus-5-5`、`claude-haiku-5-5`。密钥读对应的环境变量（`DEEPSEEK_API_KEY`、`ANTHROPIC_API_KEY`）。要用其他厂商的模型，复制一份注册表，按 [LiteLLM 的模型 id](https://docs.litellm.ai/docs/providers) 加一条，再用 `--registry my_models.toml --model my-model` 启动。
+
+其他参数：`--port`、`--max-steps`、`--runs-dir`、`--results-dir`、`--env-file`（见 `uv run pg-diag-ui --help`）。诊断台只监听 `127.0.0.1`，没有登录认证，是本地工具，不要暴露到公网。`python -m pg_diag_mcp.web.export_demo -o demo.html` 可以导出一个嵌入了录制轨迹的独立页面，用来托管静态演示。
+
 ## 基准测试结论（M3，预注册）
 
 > **对核心问题的简短回答：在本基准上，没有。** 把 DeepSeek 模型的工具从单个 `execute_sql`（E 档）换成 7 工具的 A 档，**没有**提高任何模型的 pass@1；两种 `deepseek-flash` 配置反而是原始 SQL 基线得分更高（差异不显著）。工具带来的是**效率**：同样的通过率，步数和 token 少得多。实验设计、假设与分析方法在开跑前已锁定（[`docs/PREREGISTRATION.md`](docs/PREREGISTRATION.md)，标签 `prereg-v1`）；全部 360 次试验、轨迹与偏离记录见 [`results/m3-blind/`](results/m3-blind/)。
