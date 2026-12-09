@@ -169,7 +169,7 @@ def _bench_log(tmp_path: Path) -> Path:
 
 def test_benchmark_log_conversion(tmp_path: Path) -> None:
     results = _bench_log(tmp_path)
-    index = TrajectoryIndex([results], None)
+    index = TrajectoryIndex([results], None, samples_dir=None)
     [info] = index.list()
     assert info.status == "pass" and info.reduction_pct == 90.0 and info.scenario == "blind_007_x"
     events = index.events(info.id)
@@ -193,7 +193,8 @@ def test_api_replay_only(tmp_path: Path) -> None:
         assert "慢 SQL 诊断台" in client.get("/").text
         info = client.get("/api/info").json()
         assert info["live"] is False and info["replay"] is True
-        items = client.get("/api/trajectories").json()["items"]
+        items = [t for t in client.get("/api/trajectories").json()["items"]
+                 if t["source"] == "benchmark"]
         assert len(items) == 1
         detail = client.get(f"/api/trajectories/{items[0]['id']}").json()
         assert detail["info"]["id"] == items[0]["id"] and detail["events"]
@@ -304,12 +305,10 @@ def test_bundled_samples_ship_inside_the_package() -> None:
         assert any(e["type"] == "submit" for e in events)
 
 
-def test_samples_hidden_when_real_results_exist(tmp_path: Path) -> None:
-    index = TrajectoryIndex([_bench_log(tmp_path)], None)
-    assert [t.source for t in index.list()] == ["benchmark"]
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    assert {t.source for t in TrajectoryIndex([empty], None).list()} == {"sample"}
+def test_samples_listed_before_benchmark_results(tmp_path: Path) -> None:
+    sources = [t.source for t in TrajectoryIndex([_bench_log(tmp_path)], None).list()]
+    n = len(list(SAMPLES_DIR.glob("*.jsonl")))
+    assert sources == ["sample"] * n + ["benchmark"]
 
 
 def test_samples_hold_no_local_or_secret_data() -> None:

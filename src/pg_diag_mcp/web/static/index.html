@@ -596,13 +596,14 @@ function renderList(){
     ${S.startErr?`<div class="err">${esc(S.startErr)}</div>`:''}</div>`;
     return;
   }
-  const items=S.trajs,web=items.filter(t=>t.source==='web'),bench=items.filter(t=>t.source!=='web');
+  const items=S.trajs,web=items.filter(t=>t.source==='web'),samp=items.filter(t=>t.source==='sample'),bench=items.filter(t=>t.source==='benchmark');
   const scen=[...new Set(bench.map(t=>t.scenario).filter(Boolean))].sort();
   const f=bench.filter(t=>(!S.filter.scenario||t.scenario===S.filter.scenario)&&(S.filter.status==='all'||t.status===S.filter.status));
   const shown=f.slice(0,60);
   const row=t=>`<button class="q${S.traj===t.id?' on':''}" data-t="${esc(t.id)}"><span class="qn">${esc(t.source==='web'?(t.sql||'实时诊断（自动找最慢查询）').slice(0,70):t.scenario)}</span><span class="qm">${esc(t.model||'')} · ${fmt(t.steps)} 轮 · ${fmt(t.tool_calls)} 次调用${num(t.cost_usd)?' · '+usd(t.cost_usd):''}</span><span class="qm">${t.status==='pass'?'<span class="ok">通过</span>':t.status?`<span class="${t.status==='submitted'?'':'bad'}">${esc(t.status==='submitted'?'已提交':t.status)}</span>`:''}${num(t.reduction_pct)?` · 读取块数 ↓${pctf(t.reduction_pct)}`:''}${t.started_utc&&t.source==='web'?' · '+esc(localTime(t.started_utc)):''}</span></button>`;
   L.innerHTML=`${web.length?`<div class="lbl">我的实时诊断记录</div>${web.slice(0,8).map(row).join('')}`:''}
-  ${bench.length?`<div class="lbl" style="margin-top:6px">${bench.every(t=>t.source==='sample')?'内置示例 · 基准评测的真实记录':'基准评测轨迹'} · ${fmt(bench.length)} 条</div>
+  ${samp.length?`<div class="lbl" style="margin-top:6px">内置示例 · 基准评测的真实记录</div>${samp.map(row).join('')}`:''}
+  ${bench.length?`<div class="lbl" style="margin-top:6px">基准评测轨迹 · ${fmt(bench.length)} 条</div>
   ${scen.length>1?`<select class="fsel" id="fscen" aria-label="场景"><option value="">全部场景</option>${scen.map(s=>`<option${s===S.filter.scenario?' selected':''}>${esc(s)}</option>`).join('')}</select>`:''}
   <div class="chips">${[['pass','只看通过'],['all','全部']].map(([k,l])=>`<button class="chip${S.filter.status===k?' on':''}" data-fs="${k}">${l}</button>`).join('')}</div>
   ${shown.map(row).join('')}${f.length>shown.length?`<p class="hint">还有 ${f.length-shown.length} 条，选一个场景缩小范围。</p>`:''}${!f.length?'<p class="hint">没有符合条件的轨迹。</p>':''}`:''}
@@ -788,7 +789,7 @@ document.addEventListener('keydown',e=>{
   await loadTrajs();
   renderList();render();
   if(S.mode==='live')loadSlow();
-  else if(S.trajs.length){const first=S.demo?S.trajs[0]:(S.trajs.find(t=>t.status==='pass'&&/blind_007/.test(t.scenario||'')&&/flash-think/.test(t.model||''))||S.trajs.find(t=>t.status==='pass')||S.trajs[0]);openTraj(first.id)}
+  else if(S.trajs.length){const first=S.demo?S.trajs[0]:(S.trajs.find(t=>t.source==='sample')||S.trajs.find(t=>t.status==='pass'&&/blind_007/.test(t.scenario||'')&&/flash-think/.test(t.model||''))||S.trajs.find(t=>t.status==='pass')||S.trajs[0]);openTraj(first.id)}
 })();
 }
 </script>

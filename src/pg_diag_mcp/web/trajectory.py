@@ -223,9 +223,7 @@ SAMPLES_DIR = Path(__file__).resolve().parent / "samples"
 
 class TrajectoryIndex:
     """Logs under the given directories, indexed by an opaque id (never a client-given path).
-
-    The bundled samples are listed only when the benchmark directories hold no trajectory, so a
-    checkout with real results is not shown the same runs twice."""
+    The bundled samples are always listed, as their own group."""
 
     def __init__(self, benchmark_dirs: Iterable[Path], web_dir: Path | None,
                  samples_dir: Path | None = SAMPLES_DIR) -> None:
@@ -236,15 +234,7 @@ class TrajectoryIndex:
         self._cache: dict[Path, tuple[float, TrajectoryInfo | None]] = {}
 
     def _files(self) -> Iterator[tuple[Path, str]]:
-        sources = list(self._sources)
-        if self._samples is not None and not any(
-            s == "benchmark" for _, s in self._iter(self._sources)
-        ):
-            sources.append(self._samples)
-        yield from self._iter(sources)
-
-    @staticmethod
-    def _iter(sources: list[tuple[Path, str]]) -> Iterator[tuple[Path, str]]:
+        sources = self._sources + ([self._samples] if self._samples is not None else [])
         for root, source in sources:
             if root.is_dir():
                 for p in sorted(root.rglob("*.jsonl")):
@@ -263,9 +253,10 @@ class TrajectoryIndex:
                 out.append(hit[1])
         web = sorted((t for t in out if t.source == "web"),
                      key=lambda t: t.started_utc or "", reverse=True)
-        bench = sorted((t for t in out if t.source != "web"),
+        samples = sorted((t for t in out if t.source == "sample"), key=lambda t: t.path.name)
+        bench = sorted((t for t in out if t.source == "benchmark"),
                        key=lambda t: (t.scenario or "", t.model or "", t.path.name))
-        return web + bench
+        return web + samples + bench
 
     def get(self, tid: str) -> TrajectoryInfo | None:
         return next((t for t in self.list() if t.id == tid), None)
