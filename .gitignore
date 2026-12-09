@@ -24,3 +24,6 @@ results/m3-blind/run.log
 
 # OS
 .DS_Store
+
+# Web console live-run records (python -m pg_diag_mcp.web)
+runs/

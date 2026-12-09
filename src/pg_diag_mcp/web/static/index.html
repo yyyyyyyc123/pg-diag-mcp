@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>慢 SQL 诊断台</title>
+<meta name="claude:search" content="pg-diag-mcp 的本地 Web 诊断台：选一条 PostgreSQL 慢 SQL，看 AI 通过真实的 MCP 工具一步步取证、验证索引与改写，并给出结论；也能回放基准评测里录下的真实诊断轨迹。白底藏青顶栏，左侧慢查询列表，中间诊断轨迹，右侧证据卡片。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE  work：给评委和开源访客看的专业工具，克制、精确、每个数字说明出处
+   IDEA   数据库性能分析器的诊断记录：AI 每次调用真实工具都留下一张证据卡
+   PICTURE 右侧证据卡：执行计划热点、参数采样、HypoPG 代价对比、等价校验、结论与评测
+   COLOUR 纯白底 + 藏青顶栏；珊瑚红=热点/拦截，绿=提升/等价，琥珀=提醒；夜间为深藏青，不用黑
+   TYPE   Inter Tight 做标题与大数字，Inter 正文，JetBrains Mono 做 SQL 与指标
+   LAYOUT 笔记本：慢 SQL / 轨迹列表 | 诊断轨迹 | 证据卡；720px 两栏；手机：列表、证据、轨迹 */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1d33);--pan:light-dark(#f4f6fa,#132742);--card:light-dark(#ffffff,#172d4c);
+--line:light-dark(#dfe4ee,#263f62);--ink:light-dark(#13223d,#edf2fa);--mute:light-dark(#56637b,#a6b4cc);
+--band:light-dark(#173462,#12305a);--acc:light-dark(#1d4585,#94b8ee);--accs:light-dark(#e8eef7,#1c3a62);
+--hot:light-dark(#dd3f2c,#ff7f6e);--hots:light-dark(#fdeeec,#3d2a3a);--ok:light-dark(#0b8a55,#4adca0);
+--oks:light-dark(#e6f6ee,#15403f);--warn:light-dark(#b06a00,#ffc65a);--warns:light-dark(#fdf3e2,#3a3428);
+--pre:light-dark(#c8d1e0,#385175);
+--f:"Inter","PingFang SC","Hiragino Sans GB","Noto Sans SC",system-ui,sans-serif;
+--fd:"Inter Tight","Inter","PingFang SC","Noto Sans SC",system-ui,sans-serif;
+--fm:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 var(--f);overflow-x:clip}
+button,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+button:focus-visible,summary:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+[hidden]{display:none!important}
+code,pre,kbd{font-family:var(--fm)}
+pre,.scroll{overflow-x:auto}
+.top{background:var(--band);color:#fff;padding:14px max(3vw,16px) 0;position:relative;z-index:5}
+.toprow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 24px;padding-bottom:14px}
+.brand{display:flex;align-items:center;gap:12px;position:relative}
+.brand svg{width:34px;height:34px;flex:none}
+.brand h1{font:700 22px/1.1 var(--fd);letter-spacing:-.01em;margin:0}
+.conn{border:0;background:transparent;color:#fff;opacity:.85;font-size:13px;padding:2px 0;margin-top:2px;text-align:left}
+.conn:hover{opacity:1;text-decoration:underline;text-underline-offset:3px}
+.conn b{display:inline-block;font-weight:600;background:rgba(255,255,255,.16);border-radius:4px;padding:0 6px;margin-left:6px}
+.pop{position:absolute;top:calc(100% + 10px);left:0;width:min(480px,calc(100vw - 32px));background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:16px 18px;box-shadow:0 12px 32px rgba(15,30,60,.18);display:none}
+.pop.on{display:block}
+.pop h3{margin:0 0 8px;font:700 16px var(--fd)}
+.pop ul{margin:0;padding:0;list-style:none;display:grid;gap:8px;font-size:14px}
+.pop li{display:grid;grid-template-columns:20px minmax(0,1fr);gap:6px}
+.pop li i{font-style:normal;color:var(--ok);font-weight:700}
+.pop p{font:12px/1.5 var(--fm);color:var(--mute);margin:10px 0 0;overflow-wrap:anywhere}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{height:40px;padding:0 14px;border-radius:8px;border:1px solid rgba(255,255,255,.35);background:transparent;color:#fff;font-weight:500;white-space:nowrap}
+.btn:hover:not(:disabled){background:rgba(255,255,255,.12)}
+.btn.pri{background:#fff;color:#173462;border-color:#fff;font-weight:600;min-width:118px}
+.btn.pri:hover:not(:disabled){background:#eaeff7}
+.seg{display:flex;border:1px solid rgba(255,255,255,.35);border-radius:8px;overflow:hidden;height:40px}
+.seg button{border:0;background:transparent;color:#fff;padding:0 12px;font-size:13px}
+.seg button.on{background:rgba(255,255,255,.2);font-weight:600}
+.seg.sp button{font-family:var(--fm)}
+.prog{height:3px;background:rgba(255,255,255,.18);margin:0 calc(-1*max(3vw,16px))}
+.prog i{display:block;height:100%;width:0;background:#fff;transition:width .3s ease-out}
+.prog.live i{width:100%!important;background:linear-gradient(90deg,transparent,#fff,transparent);background-size:40% 100%;background-repeat:no-repeat;animation:slide 1.4s linear infinite}
+.app{display:grid;grid-template-columns:290px 340px minmax(0,1fr);grid-template-areas:"list trace stage";min-height:calc(100vh - 72px)}
+.list{grid-area:list;background:var(--pan);border-right:1px solid var(--line);padding:18px 14px;display:flex;flex-direction:column;gap:8px}
+.trace{grid-area:trace;border-right:1px solid var(--line);padding:18px 18px 24px}
+.stage{grid-area:stage;padding:18px clamp(16px,2.4vw,32px) 28px;background:var(--bg)}
+.lbl{font-size:13px;color:var(--mute);font-weight:500;display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 8px}
+.q{display:grid;gap:4px;text-align:left;width:100%;padding:11px 12px;border-radius:10px;border:1px solid transparent;background:transparent}
+.q:hover{background:var(--card);border-color:var(--line)}
+.q.on{background:var(--card);border-color:var(--acc);box-shadow:0 1px 0 var(--line)}
+.qn{font-weight:600;font-size:14px;overflow-wrap:anywhere}
+.q code{font-size:12px;color:var(--mute);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.qm{font-size:12.5px;color:var(--mute)}
+.qm b{color:var(--hot);font-family:var(--fm);font-weight:500;white-space:nowrap}
+.qm .ok{color:var(--ok);font-weight:600}.qm .bad{color:var(--hot);font-weight:600}
+.qs{height:4px;border-radius:2px;background:var(--line);overflow:hidden}
+.qs i{display:block;height:100%;background:var(--hot);opacity:.75}
+.own{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:6px}
+.own textarea{width:100%;height:92px;font:12.5px/1.5 var(--fm);border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--pan);resize:vertical}
+.own .row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.fsel{width:100%;height:40px;border:1px solid var(--line);border-radius:8px;background:var(--card);padding:0 10px;font-size:14px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--line);background:var(--card);border-radius:999px;font-size:12.5px;padding:3px 10px;color:var(--mute)}
+.chip.on{border-color:var(--acc);color:var(--acc);background:var(--accs);font-weight:600}
+.hint{font-size:12.5px;color:var(--mute);margin:4px 2px}
+.err{color:var(--hot);background:var(--hots);border-radius:8px;padding:10px 14px;font-size:14px;overflow-wrap:anywhere}
+.sqlbox{background:var(--pan);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:16px}
+.sqlbox pre{margin:0;font-size:12.5px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto}
+.meta{font:12px/1.6 var(--fm);color:var(--mute);margin:-6px 0 14px;display:flex;flex-wrap:wrap;gap:4px 14px}
+details summary{cursor:pointer;font-size:13px;color:var(--acc);font-weight:500}
+.cp{border:1px solid var(--line);background:var(--card);border-radius:6px;font-size:12px;padding:4px 10px;min-height:28px;color:var(--mute);white-space:nowrap}
+.cp:hover:not(:disabled){color:var(--acc);border-color:var(--acc)}
+.cp.xl{height:40px;padding:0 16px;font-size:14px;font-weight:600;color:#fff;background:var(--band);border-color:var(--band)}
+.cp.xl:hover:not(:disabled){color:#fff;opacity:.9}
+.steps{list-style:none;margin:0;padding:0;position:relative}
+.st{position:relative;padding-bottom:4px}
+.st:not(:last-child)::before{content:"";position:absolute;left:21px;top:34px;bottom:-4px;width:2px;background:var(--line)}
+.st>button{display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px;width:100%;text-align:left;padding:8px;border:1px solid transparent;border-radius:10px;background:transparent}
+.st>button:hover{background:var(--pan)}
+.st.sel>button{background:var(--accs);border-color:color-mix(in srgb,var(--acc) 35%,transparent)}
+.dot{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font:600 12px var(--fm);background:var(--card);border:2px solid currentColor;color:var(--mute);position:relative;z-index:1}
+.st.v-ok .dot{color:var(--ok)}.st.v-hot .dot,.st.v-bad .dot{color:var(--hot)}.st.v-warn .dot{color:var(--warn)}.st.v-fin .dot{color:var(--ok);background:var(--oks)}
+.st.run .dot{color:var(--acc);animation:ring 1.2s ease-out infinite}
+.tt{font-weight:600;display:block;font-size:14px}
+.tool{font:500 12px var(--fm);color:var(--acc);background:var(--accs);border-radius:4px;padding:1px 6px;display:inline-block;margin:3px 0}
+.ev{display:block;font-size:12.5px;color:var(--mute);line-height:1.45;overflow-wrap:anywhere}
+.tag{display:inline-block;font-size:12px;font-weight:600;border-radius:4px;padding:1px 7px;margin-left:6px;white-space:nowrap}
+.t-ok,.t-fin{color:var(--ok);background:var(--oks)}.t-hot,.t-bad{color:var(--hot);background:var(--hots)}.t-warn{color:var(--warn);background:var(--warns)}.t-run{color:var(--acc);background:var(--accs)}.t-mute{color:var(--mute);background:var(--pan)}
+.thinking{display:flex;align-items:center;gap:10px;color:var(--mute);font-size:13px;padding:10px 8px}
+.keys{font-size:12px;color:var(--mute);margin:14px 8px 0;display:flex;flex-wrap:wrap;gap:6px 14px}
+kbd{font-size:11px;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;background:var(--card);color:var(--ink);margin-right:3px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:18px}
+.k{padding:14px 18px;border-right:1px solid var(--line)}
+.k:last-child{border-right:0}
+.k .kl{font-size:13px;color:var(--mute)}
+.k .kv{font:700 clamp(24px,2.8vw,36px)/1.1 var(--fd);letter-spacing:-.02em;margin:4px 0 2px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.k .ks{font-size:12px;color:var(--mute);font-family:var(--fm);overflow-wrap:anywhere}
+.k.good{background:var(--oks)}.k.good .kv{color:var(--ok)}
+.k.bad .kv{color:var(--hot)}.kv.m{color:var(--mute)}
+.src{display:inline-block;font:600 11px var(--f);border-radius:4px;padding:0 5px;margin-left:4px;vertical-align:1px;white-space:nowrap}
+.src.h{color:var(--acc);background:var(--accs)}.src.r{color:var(--ok);background:var(--oks)}.src.g{color:#fff;background:var(--band)}.src.i{color:var(--warn);background:var(--warns)}
+.card{border:1px solid var(--line);border-radius:12px;padding:18px clamp(16px,2vw,24px) 22px;background:var(--card);min-height:420px}
+.ch{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px;color:var(--mute)}
+.ch .tag{margin:0}
+.ch .dur{margin-left:auto;font-family:var(--fm)}
+.card h2{font:700 clamp(21px,2.1vw,27px)/1.2 var(--fd);letter-spacing:-.015em;margin:8px 0 10px;text-wrap:balance}
+.card h3{font:600 14px var(--f);margin:18px 0 8px;color:var(--ink)}
+.think{margin:0 0 16px;padding:10px 14px;background:var(--pan);border-radius:8px;font-size:14px;max-width:80ch;white-space:pre-wrap;overflow-wrap:anywhere}
+.think b{font-size:12px;color:var(--acc);margin-right:8px}
+.think details{margin-top:8px}
+.think details div{font-size:13px;color:var(--mute);margin-top:6px;max-height:280px;overflow:auto}
+.wait{display:flex;align-items:center;gap:10px;color:var(--mute);padding:40px 0}
+.spin{width:18px;height:18px;border:2px solid var(--accs);border-top-color:var(--acc);border-radius:50%;animation:rot .8s linear infinite;flex:none}
+.empty{color:var(--mute);padding:60px 12px;text-align:center}
+.note{font-size:14px;color:var(--mute);margin:14px 0 0;max-width:80ch}
+.mets{display:flex;flex-wrap:wrap;gap:8px 22px;font:13px var(--fm);color:var(--mute);margin:0 0 10px}
+.mets b{color:var(--ink);font-weight:500}
+.ph,.nh{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,1.2fr);gap:12px;align-items:center}
+.ph{font-size:12px;color:var(--mute);padding:0 0 6px;border-bottom:1px solid var(--line)}
+.nh{padding:9px 0;border-bottom:1px solid var(--line)}
+.op b{font-weight:600;font-size:13.5px;overflow-wrap:anywhere}
+.op span{display:block;font:12px/1.4 var(--fm);color:var(--mute);overflow-wrap:anywhere}
+.nh.hot{background:linear-gradient(90deg,var(--hots),transparent 80%)}
+.nh.hot .op b{color:var(--hot)}
+.est{font:12.5px var(--fm);white-space:nowrap}
+.est em{font-style:normal;font-weight:600;color:var(--warn);background:var(--warns);border-radius:4px;padding:0 5px;margin-left:6px}
+.tb{display:grid;grid-template-columns:minmax(0,1fr) 7.5em;gap:8px;align-items:center}
+.tbar{height:10px;border-radius:3px;background:var(--pan);overflow:hidden}
+.tbar i{display:block;height:100%;background:var(--pre);border-radius:3px}
+.nh.hot .tbar i{background:var(--hot);animation:pulse 1.6s ease-in-out infinite}
+.tb span{font:12px var(--fm);text-align:right;white-space:nowrap}
+.tree{margin:10px 0 0;font-size:12px;line-height:1.6;background:var(--pan);border-radius:8px;padding:10px 12px;white-space:pre}
+.warns{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:6px;font-size:13.5px}
+.warns li{display:grid;grid-template-columns:20px minmax(0,1fr);gap:8px}
+.warns i{font-style:normal;font-weight:700;color:var(--warn)}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th{font-size:12px;color:var(--mute);font-weight:500;text-align:left;padding:6px 8px 6px 0;border-bottom:1px solid var(--line)}
+.tbl td{padding:7px 8px 7px 0;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+.tbl td.n{font-family:var(--fm);text-align:right;white-space:nowrap}.tbl th.n{text-align:right}
+.tbl code{font-size:12px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.pane{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.pane .pt{font-size:12px;color:var(--mute);background:var(--pan);padding:6px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.pane pre{margin:0;padding:10px 12px;font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+.pane .tree{margin:0;border-radius:0;white-space:pre;background:transparent;border-top:1px dashed var(--line)}
+.pane .pb{padding:0 12px 10px}
+.big{font:700 clamp(44px,5vw,72px)/1 var(--fd);letter-spacing:-.03em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.big.ok{color:var(--ok)}.big.bad{color:var(--hot)}.big.m{color:var(--mute)}
+.hero{display:grid;grid-template-columns:auto minmax(0,1fr);gap:28px;align-items:center;margin-bottom:16px}
+.hero p{margin:6px 0 0;font:13px var(--fm);color:var(--mute)}
+.ci{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:8px 0;border-bottom:1px solid var(--line);align-items:center}
+.ci:last-child{border-bottom:0}
+.ci code{font-size:12.5px;overflow-wrap:anywhere}
+.ci>span{text-align:right}
+.m{display:grid;grid-template-columns:9.5em minmax(0,1fr);gap:4px 12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.ml{font-size:13px;color:var(--mute);grid-row:span 2;align-self:center}
+.mb{display:grid;grid-template-columns:minmax(0,1fr) 7em;gap:8px;align-items:center}
+.mb>div{height:12px;border-radius:3px;overflow:hidden}
+.mb i{display:block;height:100%;border-radius:3px;background:var(--pre);min-width:3px}
+.mb.a i{background:var(--ok)}.mb.a.worse i{background:var(--hot)}
+.mb span{font:12px var(--fm);text-align:right;white-space:nowrap}
+.mb.a span{color:var(--ok);font-weight:600}.mb.a.worse span{color:var(--hot)}
+.verdict{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:14px 18px;border-radius:10px;margin-bottom:16px}
+.verdict.ok{background:var(--oks);color:var(--ok)}.verdict.bad{background:var(--hots);color:var(--hot)}.verdict.warn{background:var(--warns);color:var(--warn)}
+.verdict>div:last-child{flex:1 1 260px}
+.vb{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font:700 22px var(--fd);background:currentColor;flex:none}
+.vb span{color:var(--card)}
+.verdict b{display:block;font:700 22px/1.25 var(--fd)}
+.verdict small{font-size:13px;color:var(--ink);opacity:.8}
+.checks{list-style:none;padding:0;margin:12px 0 0;display:grid;gap:6px}
+.checks li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;font-size:14px;align-items:start}
+.checks i{font-style:normal;font-weight:700;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px;margin-top:1px}
+.checks .ok i{background:var(--oks);color:var(--ok)}.checks .bad i{background:var(--hots);color:var(--hot)}.checks .warn i{background:var(--warns);color:var(--warn)}
+.code{margin-top:12px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.cl{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px 6px 12px;background:var(--pan);font-size:12px;color:var(--mute)}
+.code pre{margin:0;padding:12px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.rat{white-space:pre-wrap;font-size:14.5px;line-height:1.65;max-width:82ch;overflow-wrap:anywhere;margin:0}
+.raw{margin-top:16px;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.raw pre{margin:10px 0 0;font-size:12px;line-height:1.55;max-height:360px;overflow:auto;background:var(--pan);border-radius:8px;padding:10px 12px}
+.raw .rl{font-size:12px;color:var(--mute);margin-top:10px}
+.gr{margin-top:18px;border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.gr h3{margin:0 0 4px}
+.exp{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-top:18px;padding-top:16px;border-top:1px solid var(--line);font-size:13px;color:var(--mute)}
+.ov{position:fixed;inset:0;background:color-mix(in srgb,#0b1a30 50%,transparent);display:none;place-items:center;z-index:20;padding:16px}
+.ov.on{display:grid}
+.dlg{background:var(--card);color:var(--ink);border-radius:14px;width:min(980px,100%);max-height:92vh;overflow:auto;padding:20px clamp(16px,2.4vw,28px) 24px}
+.dlg h2{font:700 24px/1.2 var(--fd);margin:0 0 4px}
+.dlg>p{margin:0 0 12px;color:var(--mute);font-size:14px}
+.dlg textarea{width:100%;height:180px;font:13px/1.5 var(--fm);border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--pan);resize:vertical}
+.dbar{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px}
+.dbar .cp{height:40px;font-size:14px;padding:0 14px}
+.dbar .xl{margin-right:auto}
+@keyframes pulse{50%{opacity:.55}}
+@keyframes ring{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--acc) 45%,transparent)}100%{box-shadow:0 0 0 10px transparent}}
+@keyframes rot{to{transform:rotate(360deg)}}
+@keyframes slide{from{background-position:-40% 0}to{background-position:140% 0}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media(max-width:1180px){
+.app{grid-template-columns:320px minmax(0,1fr);grid-template-areas:"list list" "trace stage"}
+.list{border-right:0;border-bottom:1px solid var(--line);padding:12px max(3vw,16px)}
+.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+.k:nth-child(2){border-right:0}
+.k:nth-child(-n+2){border-bottom:1px solid var(--line)}
+.hero{grid-template-columns:minmax(0,1fr);gap:14px}
+}
+@media(max-width:720px){
+.app{grid-template-columns:minmax(0,1fr);grid-template-areas:"list" "stage" "trace"}
+.trace{border-right:0;border-top:1px solid var(--line)}
+.stage{padding:16px}
+.two{grid-template-columns:minmax(0,1fr)}
+.ph{display:none}
+.nh{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 12px}
+.nh .op{grid-column:1/-1}
+.m{grid-template-columns:minmax(0,1fr)}
+.ml{grid-row:auto}
+.btn{padding:0 11px}
+.dlg textarea,.own textarea{font-size:16px}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="toprow">
+    <div class="brand">
+      <svg viewBox="0 0 34 34" aria-hidden="true"><ellipse cx="15" cy="8" rx="11" ry="4.5" fill="#fff"/><path d="M4 8v16c0 2.5 4.9 4.5 11 4.5" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M26 8v7" stroke="#fff" stroke-width="2.4"/><path d="M4 16c0 2.5 4.9 4.5 11 4.5" fill="none" stroke="#fff" stroke-width="2.4" opacity=".6"/><circle cx="24" cy="23" r="5.5" fill="none" stroke="#ffd2cb" stroke-width="2.6"/><path d="M28 27l4 4" stroke="#ffd2cb" stroke-width="2.8" stroke-linecap="round"/></svg>
+      <div><h1>慢 SQL 诊断台</h1><button class="conn" id="conn" aria-expanded="false" aria-controls="pop">正在连接…</button></div>
+      <div class="pop" id="pop" role="dialog" aria-label="连接与安全边界"></div>
+    </div>
+    <div class="ctl">
+      <div class="seg" role="tablist" aria-label="模式" id="modes"><button data-mode="live" role="tab">实时诊断</button><button data-mode="replay" role="tab">轨迹回放</button></div>
+      <button class="btn pri" id="play">▶ 回放</button>
+      <button class="btn" id="step">单步 ›</button>
+      <div class="seg sp" role="group" aria-label="回放速度" id="speeds"><button data-sp="1" class="on">1×</button><button data-sp="2">2×</button><button data-sp="4">4×</button></div>
+      <button class="btn" id="paste">粘贴执行计划</button>
+      <button class="btn" id="theme" aria-label="切换明暗主题">深色</button>
+    </div>
+  </div>
+  <div class="prog" id="prog"><i id="bar"></i></div>
+</header>
+<main class="app">
+  <aside class="list" id="list"></aside>
+  <section class="trace">
+    <div class="sqlbox"><div class="lbl">被诊断的 SQL <button class="cp" id="cpsql">复制</button></div><pre id="sql">还没有选择</pre></div>
+    <div class="meta" id="meta"></div>
+    <div class="lbl">AI 诊断轨迹 <span id="cnt"></span></div>
+    <ol class="steps" id="steps"></ol>
+    <div id="thinking"></div>
+    <p class="keys"><span><kbd>空格</kbd>播放 / 暂停</span><span><kbd>←</kbd><kbd>→</kbd>切换步骤</span></p>
+  </section>
+  <section class="stage">
+    <div class="kpis" id="kpis"></div>
+    <article class="card" id="card" aria-live="polite"></article>
+  </section>
+</main>
+<div class="ov" id="ov">
+  <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgt">
+    <div class="lbl"><span></span><button class="cp" id="close">关闭</button></div>
+    <h2 id="dlgt">用你自己的执行计划试试</h2>
+    <p>在 psql 里运行 <code>EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) 你的 SQL;</code>，把输出整段粘贴到这里。解析只在浏览器里完成，不会上传。</p>
+    <textarea id="pj" spellcheck="false" placeholder='[ { "Plan": { "Node Type": "Limit", ... } } ]'></textarea>
+    <div class="dbar"><button class="cp xl" id="parse">生成热点树</button><button class="cp" id="clear">清空</button></div>
+    <div id="pout"></div>
+  </div>
+</div>
+<!-- 静态演示：python -m pg_diag_mcp.web.export_demo 会把真实轨迹填进这里；由后端提供页面时保持 null -->
+<script type="application/json" id="demo">null</script>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num=v=>typeof v==='number'&&isFinite(v);
+const fmt=n=>num(n)?n.toLocaleString('en-US',{maximumFractionDigits:2}):'—';
+const msf=v=>!num(v)?'—':v>=60000?(v/60000).toFixed(1)+' min':v>=1000?(v/1000).toFixed(2)+' s':v>=100?Math.round(v)+' ms':v>=1?(+v.toFixed(1))+' ms':v.toFixed(2)+' ms';
+const pctf=v=>!num(v)?'—':(Math.abs(v)>=99.9&&Math.abs(v)<100?v.toFixed(2):v.toFixed(1))+'%';
+const usd=v=>num(v)?'$'+(v<0.01?v.toFixed(4):v.toFixed(3)):'—';
+const localTime=iso=>{const d=new Date(iso);return isNaN(d)?iso:d.toLocaleString('zh-CN',{hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
+const bytes=b=>!num(b)?'—':b>=1073741824?(b/1073741824).toFixed(1)+' GB':b>=1048576?Math.round(b/1048576)+' MB':Math.max(1,Math.round(b/1024))+' kB';
+
+const TOOL={db_overview:'数据库概览',find_slow_queries:'查找慢查询',get_query_context:'收集查询上下文',explain_query:'执行计划分析',inspect_table:'检查表结构与统计',simulate_indexes:'虚拟索引验证',compare_queries:'改写等价校验',execute_sql:'执行 SQL',submit_diagnosis:'提交诊断结论'};
+const RC={missing_or_suboptimal_index:'缺失或不合适的索引',non_sargable_predicate:'谓词无法使用索引',stale_or_missing_statistics:'统计信息过期或缺失',table_or_index_bloat:'表或索引膨胀',suboptimal_join_or_subquery:'连接或子查询低效',sort_or_memory_spill:'排序或哈希溢出到磁盘',configuration_bottleneck:'配置瓶颈',other:'其他'};
+const FIX={index:'创建索引',rewrite:'改写 SQL',analyze:'刷新统计信息',vacuum:'VACUUM 清理',config:'调整参数',none:'无需修复'};
+const TAGT={ok:'成功',hot:'发现问题',bad:'不等价',warn:'有提醒',err:'工具纠错',fin:'结论',run:'执行中'};
+const VCLS={ok:'v-ok',hot:'v-hot',bad:'v-bad',warn:'v-warn',err:'v-warn',fin:'v-fin',run:'run'};
+const TCLS={ok:'t-ok',hot:'t-hot',bad:'t-bad',warn:'t-warn',err:'t-warn',fin:'t-fin',run:'t-run'};
+
+const S={mode:'live',info:null,demo:null,events:[],shown:0,sel:-1,follow:true,playing:false,sp:1,tok:0,
+  run:null,runEvents:[],es:null,trajs:[],traj:null,filter:{scenario:'',status:'pass'},slow:null,slowErr:'',pick:null,own:'',startErr:''};
+
+/* ------------------------------------------------------------ 事件 → 步骤 */
+function derive(evs){
+  const D={meta:null,steps:[],thinking:false,done:null,grade:null,submit:null,lastModel:null,models:0,cost:0};
+  for(const ev of evs){
+    switch(ev.type){
+    case 'start':D.meta=ev;break;
+    case 'model_wait':D.thinking=true;break;
+    case 'model':D.thinking=false;D.lastModel=ev;D.models++;if(num(ev.cost_usd))D.cost+=ev.cost_usd;break;
+    case 'tool_start':D.steps.push({kind:'tool',call_id:ev.call_id,name:ev.name,args:ev.args,running:true,model:D.lastModel});D.lastModel=null;break;
+    case 'tool':{
+      let s=D.steps.find(x=>x.running&&x.call_id&&x.call_id===ev.call_id)||D.steps.find(x=>x.running&&x.name===ev.name);
+      if(!s){s={kind:'tool',call_id:ev.call_id,name:ev.name,model:D.lastModel};D.steps.push(s);D.lastModel=null}
+      Object.assign(s,{args:ev.args,output:ev.output,is_error:ev.is_error,ms:ev.ms,running:false});break}
+    case 'submit':D.submit={kind:'submit',name:'submit_diagnosis',args:ev.args,model:D.lastModel};D.steps.push(D.submit);D.lastModel=null;break;
+    case 'grade':D.grade=ev;if(D.submit)D.submit.grade=ev;break;
+    case 'done':D.done=ev;D.thinking=false;break;
+    }
+  }
+  if(D.done&&num(D.done.cost_usd))D.cost=D.done.cost_usd;
+  return D;
+}
+const out=s=>s.output&&typeof s.output==='object'?s.output:null;
+const isErr=s=>!!(s.is_error||(out(s)&&out(s).ok===false));
+function hotNode(p){const n=p.hottest_nodes||[];if(!n.length)return null;const k=n.some(x=>num(x.self_time_ms))?'self_time_ms':'self_shared_buffers';return n.slice().sort((a,b)=>(b[k]||0)-(a[k]||0))[0]}
+function verdict(s){
+  if(s.running)return 'run';
+  if(s.kind==='submit')return 'fin';
+  if(isErr(s))return 'err';
+  const o=out(s)||{};
+  if(s.name==='compare_queries'){const e=o.equivalence||{};if(e.results_identical===false)return 'bad';const r=(o.performance_delta||{}).shared_buffers_reduction_pct;return num(r)&&r<0?'warn':'ok'}
+  if(s.name==='simulate_indexes'){const c=o.cost_comparison||{};return c.any_hypothetical_index_used&&c.cost_reduction_pct>=20?'ok':'warn'}
+  if(s.name==='explain_query'&&o.plans_differ)return 'hot';
+  const p=o.plan;if(p&&((p.large_seq_scans||[]).length||(p.spill_warnings||[]).length||(p.row_estimation_mismatches||[]).length))return 'hot';
+  return 'ok';
+}
+function title(s){
+  const a=s.args||{};
+  if(s.name==='explain_query'&&a.auto_sample)return '参数倾斜采样（auto_sample）';
+  if(s.name==='explain_query'&&a.mode==='analyze')return '执行计划分析（ANALYZE）';
+  if(s.name==='inspect_table'&&a.table_name)return '检查表 '+a.table_name;
+  return TOOL[s.name]||s.name;
+}
+function brief(s){
+  if(s.running)return '正在调用…';
+  if(s.kind==='submit'){const a=s.args||{};return (RC[a.root_cause]||a.root_cause||'')+' · '+(FIX[a.fix_type]||a.fix_type||'')}
+  const o=out(s);
+  if(isErr(s)){const e=(o&&o.error)||{};const m=typeof e==='string'?e:(e.error_code?e.error_code+'：':'')+(e.message||'');return (m||(typeof s.output==='string'?s.output:'工具返回错误')).slice(0,120)}
+  if(!o)return String(s.output||'').slice(0,100);
+  switch(s.name){
+    case 'db_overview':return `PostgreSQL ${o.pg_major_version??''} · ${(o.database_metrics||{}).size_pretty||''} · ${(o.top_tables||[]).length} 张大表`;
+    case 'find_slow_queries':{const q=(o.queries||[])[0];return q?`最慢：平均 ${msf(q.mean_time_ms)} · ${fmt(q.calls)} 次调用`:'没有找到慢查询'}
+    case 'simulate_indexes':{const c=o.cost_comparison||{};return `计划代价 ↓${pctf(c.cost_reduction_pct||0)} · 索引约 ${bytes(c.total_proposed_index_bytes)}${c.any_hypothetical_index_used?'':' · 未被选用'}`}
+    case 'compare_queries':{const e=o.equivalence||{},p=o.performance_delta||{};return `${e.results_identical?'结果一致':'结果不一致'} · buffers ${fmt(p.original_shared_buffers)} → ${fmt(p.rewritten_shared_buffers)}`}
+    case 'inspect_table':return `${(o.columns||[]).length} 列 · ${(o.indexes||[]).length} 个索引 · ${(o.size||{}).total_size||''}`;
+  }
+  if(o.sampling==='pg_stats_auto_sample')return o.plans_differ?'高频与低频参数的计划不同':'高频与低频参数走同一计划';
+  const p=o.plan;if(p){const h=hotNode(p);const m=p.summary_metrics||{};return (h?h.target+' · ':'')+(num(m.execution_time_ms)?msf(m.execution_time_ms):'代价 '+fmt(m.total_cost))}
+  return '';
+}
+
+/* ------------------------------------------------------------ 指标（每个数字标来源） */
+function kpis(D){
+  const done=D.steps.filter(s=>!s.running&&s.kind==='tool'&&!isErr(s));
+  const cmp=done.filter(s=>s.name==='compare_queries').map(out).filter(Boolean);
+  const eq=cmp.filter(o=>(o.equivalence||{}).results_identical);
+  const sims=done.filter(s=>s.name==='simulate_indexes').map(out).filter(Boolean);
+  const base=done.map(out).filter(o=>o&&o.plan&&(o.plan.summary_metrics||{}).mode==='analyze').map(o=>o.plan.summary_metrics)[0];
+  const g=D.grade,c=[];
+  const by=(arr,f)=>arr.slice().sort((a,b)=>(f(b)??-1e18)-(f(a)??-1e18))[0];
+  // 1 读取块数
+  if(g&&num(g.baseline_blocks)){const r=g.reduction_pct;c.push([r>0?'good':'bad','读取块数',`${r>0?'↓':'↑'}${pctf(Math.abs(r))}`,`${fmt(g.baseline_blocks)} → ${fmt(g.post_fix_blocks)} 块`,'g','评测实测'])}
+  else{const best=by(eq,o=>(o.performance_delta||{}).shared_buffers_reduction_pct);
+    if(best){const p=best.performance_delta,r=p.shared_buffers_reduction_pct;c.push([r>0?'good':'bad','Shared buffers',`${r>=0?'↓':'↑'}${pctf(Math.abs(r))}`,`${fmt(p.original_shared_buffers)} → ${fmt(p.rewritten_shared_buffers)}`,'r','只读实测'])}
+    else if(base)c.push(['','Shared buffers',fmt(base.total_shared_buffers),'基线 · 等待验证修复','r','实测'])
+    else c.push(['','Shared buffers','…','等待取证','',''])}
+  // 2 执行耗时
+  if(g&&num(g.baseline_ms)&&num(g.post_fix_ms))c.push(['','执行耗时',msf(g.post_fix_ms),`原 ${msf(g.baseline_ms)} · 快 ${fmt(Math.round(g.baseline_ms/g.post_fix_ms*10)/10)} 倍`,'g','评测实测']);
+  else{const b=by(eq.filter(o=>num((o.performance_delta||{}).rewritten_exec_time_ms)),o=>o.performance_delta.wall_time_speedup_x);
+    if(b){const p=b.performance_delta;c.push(['','执行耗时',msf(p.rewritten_exec_time_ms),`原 ${msf(p.original_exec_time_ms)} · ${fmt(p.wall_time_speedup_x)} 倍`,'i','单次，仅供参考'])}
+    else if(base&&num(base.execution_time_ms))c.push(['','执行耗时',msf(base.execution_time_ms),'基线 · EXPLAIN ANALYZE','r','实测'])
+    else c.push(['','执行耗时','…','等待取证','',''])}
+  // 3 计划代价
+  const bs=by(sims.filter(o=>(o.cost_comparison||{}).any_hypothetical_index_used),o=>o.cost_comparison.cost_reduction_pct);
+  const bc=by(eq,o=>(o.performance_delta||{}).cost_reduction_pct);
+  const fix=D.submit&&(D.submit.args||{}).fix_type;
+  const useCmp=bc&&num((bc.performance_delta||{}).cost_reduction_pct)&&(fix==='rewrite'||!bs);
+  if(useCmp){const p=bc.performance_delta;c.push(['','计划代价',`${p.cost_reduction_pct>=0?'↓':'↑'}${pctf(Math.abs(p.cost_reduction_pct))}`,num(p.original_total_cost)?`${fmt(p.original_total_cost)} → ${fmt(p.rewritten_total_cost)}`:'改写前后的规划器代价','h','估算'])}
+  else if(bs)c.push(['','计划代价',`↓${pctf(bs.cost_comparison.cost_reduction_pct)}`,`${fmt(bs.cost_comparison.before_total_cost)} → ${fmt(bs.cost_comparison.after_total_cost)}`,'h','HypoPG 估算']);
+  else c.push(['','计划代价',sims.length?'未选用':'…',sims.length?'候选索引没有被规划器选中':'等待验证','','']);
+  // 4 结果等价
+  if(cmp.length){const bad=cmp.length-eq.length;c.push([bad?'bad':'','结果等价',bad?`✗ ${bad} 次`:`${cmp.length} / ${cmp.length}`,bad?`${cmp.length} 次校验里 ${bad} 次不一致`:`${cmp.length} 次校验结果全部一致`,'r','多重集比对'])}
+  else if(g&&(g.equivalence_checks||[]).length){const n=g.equivalence_checks.length,ok=g.equivalence_checks.filter(x=>x.results_identical).length;c.push([ok===n?'':'bad','结果等价',`${ok} / ${n}`,'评测用不同参数复核','g','评测实测'])}
+  else c.push(['','结果等价',D.submit?'—':'…',D.submit?'这次修复没有改写 SQL':'等待校验','','']);
+  return c;
+}
+function renderKpis(D){
+  $('#kpis').innerHTML=kpis(D).map(([cls,l,v,s,src,srcT])=>`<div class="k ${cls}"><div class="kl">${esc(l)}${src?`<span class="src ${src}">${esc(srcT)}</span>`:''}</div><div class="kv${v==='…'||v==='—'?' m':''}">${esc(v)}</div><div class="ks">${esc(s)}</div></div>`).join('');
+}
+
+/* ------------------------------------------------------------ 卡片 */
+const treeOf=x=>((x||{}).compact_tree||[]).join('\n');
+function planBlock(p,label){
+  if(!p)return '<p class="note">没有执行计划。</p>';
+  const m=p.summary_metrics||{},nodes=p.hottest_nodes||[],an=nodes.some(n=>num(n.self_time_ms));
+  const mm={};(p.row_estimation_mismatches||[]).forEach(x=>mm[x.node_id]=x);
+  const bufTot=m.total_shared_buffers||nodes.reduce((s,n)=>s+(n.self_shared_buffers||0),0);
+  const tot=an?(m.execution_time_ms||nodes.reduce((s,n)=>s+(n.self_time_ms||0),0)):bufTot;
+  const maxCost=Math.max(1,...nodes.map(n=>n.total_cost||0));
+  const hot=hotNode(p);
+  const rows=nodes.map(n=>{
+    const v=an?(n.self_time_ms||0):(tot?(n.self_shared_buffers||0):(n.total_cost||0));
+    const share=tot?v/tot*100:v/maxCost*100;
+    const x=mm[n.node_id];
+    const act=num(n.actual_rows_per_loop)?`${fmt(n.actual_rows_per_loop)}${n.actual_loops>1?' ×'+fmt(n.actual_loops):''}`:'—';
+    const det=[n.index_cond&&'Index Cond: '+n.index_cond,n.filter&&'Filter: '+n.filter,n.rows_removed_by_filter?'Rows Removed by Filter: '+fmt(n.rows_removed_by_filter):''].filter(Boolean).join(' · ');
+    const lab=an?msf(v):tot?fmt(v)+' 块':'代价 '+fmt(n.total_cost);
+    return `<div class="nh${n===hot?' hot':''}"><div class="op"><b>${esc(n.target||n.node_type)}</b>${det?`<span>${esc(det)}</span>`:''}</div><div class="est">${fmt(n.est_rows)} → ${act}${x?`<em>×${fmt(x.mismatch_factor)}</em>`:''}</div><div class="tb"><div class="tbar"><i style="width:${Math.min(100,Math.max(share,.8))}%"></i></div><span>${lab}${tot?' · '+Math.round(share)+'%':''}</span></div></div>`}).join('');
+  const w=[];
+  (p.large_seq_scans||[]).forEach(s=>w.push(`大表顺序扫描：${s.relation||s.target}（估算 ${fmt(s.est_rows)} 行）`));
+  (p.spill_warnings||[]).forEach(s=>w.push(s.type==='disk_sort'?`排序溢出到磁盘：${s.target}（${fmt(s.sort_space_used_kb)} kB）`:`哈希分批溢出：${s.target}（${fmt(s.hash_batches)} 批）`));
+  (p.row_estimation_mismatches||[]).forEach(s=>w.push(`行数估算偏差 ×${fmt(s.mismatch_factor)}：${s.target}（估算 ${fmt(s.est_rows)}，实际 ${fmt(s.actual_rows)}）`));
+  return `${label?`<h3>${esc(label)}</h3>`:''}<div class="mets"><span>模式 <b>${esc(m.mode||'')}</b></span><span>总代价 <b>${fmt(m.total_cost)}</b></span>${num(m.execution_time_ms)?`<span>执行 <b>${msf(m.execution_time_ms)}</b></span>`:''}${num(m.total_shared_buffers)&&(m.mode==='analyze'||m.total_shared_buffers)?`<span>Shared buffers <b>${fmt(m.total_shared_buffers)}</b></span>`:''}${m.temp_read_blocks||m.temp_written_blocks?`<span>Temp <b>${fmt((m.temp_read_blocks||0)+(m.temp_written_blocks||0))}</b></span>`:''}${num(m.actual_rows)?`<span>返回 <b>${fmt(m.actual_rows)}</b> 行</span>`:''}</div>
+  ${nodes.length?`<div class="scroll"><div class="ph"><span>最热节点</span><span>估算 → 实际行数</span><span>${an?'自身耗时':tot?'自身读取块数':'节点代价'}</span></div>${rows}</div>`:''}
+  ${w.length?`<ul class="warns">${w.map(t=>`<li><i>!</i><span>${esc(t)}</span></li>`).join('')}</ul>`:''}
+  ${(p.compact_tree||[]).length?`<pre class="tree">${esc(treeOf(p))}</pre>`:''}`;
+}
+function tablesBlock(ts){
+  if(!(ts||[]).length)return '';
+  return `<h3>涉及的表</h3><div class="scroll"><table class="tbl"><thead><tr><th>表</th><th class="n">估算行数</th><th class="n">大小</th><th class="n">死元组</th><th>统计信息</th><th>索引</th></tr></thead><tbody>${ts.map(t=>{const h=t.tuple_and_stats_health||{};return `<tr><td><code>${esc(t.table)}</code></td><td class="n">${fmt(h.planner_est_rows)}</td><td class="n">${esc((t.size||{}).total_size||'')}</td><td class="n">${pctf(h.dead_tuple_pct)}</td><td>${h.stats_potentially_stale?'<span class="tag t-warn" style="margin:0">可能过期</span>':'正常'}</td><td>${(t.indexes||[]).map(i=>`<code>${esc(i.name)}</code>`).join('<br>')||'—'}</td></tr>`}).join('')}</tbody></table></div>`;
+}
+const R={
+db_overview(o){const ex=Object.entries(o.extensions||{}).filter(([,v])=>v&&v.installed);const st=o.planner_and_maintenance_settings||{};const dm=o.database_metrics||{};
+  return `<div class="mets"><span>库 <b>${esc(o.database)}</b></span><span>PostgreSQL <b>${esc(o.pg_major_version)}</b></span><span>大小 <b>${esc(dm.size_pretty)}</b></span>${num(dm.cache_hit_pct)?`<span>缓存命中 <b>${pctf(dm.cache_hit_pct)}</b></span>`:''}</div>
+  ${ex.length?`<h3>扩展</h3><div class="chips">${ex.map(([k,v])=>`<span class="chip">${esc(k)} ${esc(v.version)}</span>`).join('')}</div>`:''}
+  <h3>规划器与维护参数</h3><div class="chips">${Object.entries(st).map(([k,v])=>`<span class="chip">${esc(k)} = ${esc(v)}</span>`).join('')}</div>
+  ${(o.top_tables||[]).length?`<h3>最大的表</h3><div class="scroll"><table class="tbl"><thead><tr><th>表</th><th class="n">估算行数</th><th class="n">大小</th><th class="n">死元组</th><th>统计信息</th></tr></thead><tbody>${o.top_tables.map(t=>`<tr><td><code>${esc(t.table)}</code></td><td class="n">${fmt(t.est_rows)}</td><td class="n">${esc(t.total_size)}</td><td class="n">${pctf(t.dead_tup_pct)}</td><td>${t.stats_potentially_stale?'<span class="tag t-warn" style="margin:0">可能过期</span>':'正常'}</td></tr>`).join('')}</tbody></table></div>`:''}`},
+find_slow_queries(o){const qs=o.queries||[];const tot=qs.reduce((s,q)=>s+(q.total_time_ms||0),0);
+  return `<div class="scroll"><table class="tbl"><thead><tr><th>SQL</th><th class="n">调用</th><th class="n">平均</th><th class="n">总耗时占比</th><th class="n">平均 buffers</th></tr></thead><tbody>${qs.map(q=>`<tr><td><code>${esc(q.sql)}</code></td><td class="n">${fmt(q.calls)}</td><td class="n">${msf(q.mean_time_ms)}</td><td class="n">${tot?Math.round(q.total_time_ms/tot*100)+'%':'—'}</td><td class="n">${fmt(q.mean_shared_buffers)}</td></tr>`).join('')}</tbody></table></div>
+  ${o.hidden_own_role_statements?`<p class="note">已隐藏诊断账号自己执行的 ${fmt(o.hidden_own_role_statements)} 条语句，避免把工具的 EXPLAIN 当成业务慢查询。</p>`:''}`},
+get_query_context(o){return planBlock(o.plan,'执行计划（'+(o.explain_mode_used||'')+'）')+tablesBlock(o.referenced_tables)},
+explain_query(o){
+  if(o.sampling==='pg_stats_auto_sample'){const sp=o.sampled_plans||{};const hi=sp.high_frequency,lo=sp.low_frequency;
+    return `<div class="verdict ${o.plans_differ?'warn':'ok'}"><div class="vb"><span>${o.plans_differ?'!':'='}</span></div><div><b>${o.plans_differ?'高频与低频参数走了不同的计划':'高频与低频参数走同一计划'}</b><small>参数取自 pg_stats 的高频值（MCV）与直方图边界，确定性采样，不随机</small></div></div>
+    ${o.plan_divergence_note?`<p class="note">${esc(o.plan_divergence_note)}</p>`:''}
+    ${hi&&lo?`<div class="two"><div class="pane"><div class="pt"><span>高频参数</span><code>${esc(JSON.stringify(hi.params))}</code></div><div class="pb">${planBlock(hi.plan)}</div></div><div class="pane"><div class="pt"><span>低频参数</span><code>${esc(JSON.stringify(lo.params))}</code></div><div class="pb">${planBlock(lo.plan)}</div></div></div>`:planBlock(o.plan,'高频参数下的计划')}
+    ${(o.truncated_paths||[]).includes('sampled_plans')?'<p class="note">低频参数的计划超出了工具的输出预算，被截断；模型可以用 detail=\'full\' 再取。</p>':''}`}
+  if(o.sampling==='fallback_generic')return `<div class="verdict warn"><div class="vb"><span>!</span></div><div><b>无法把参数映射到列，改用通用计划</b><small>${esc(o.fallback_reason||'')}</small></div></div>`+planBlock(o.plan);
+  return planBlock(o.plan);
+},
+inspect_table(o){const h=o.tuple_and_stats_health||{};
+  return `<div class="mets"><span>表 <b>${esc(o.schema)}.${esc(o.table)}</b></span><span>估算行数 <b>${fmt(h.planner_est_rows)}</b></span><span>大小 <b>${esc((o.size||{}).total_size)}</b></span><span>死元组 <b>${pctf(h.dead_tuple_pct)}</b></span><span>上次 ANALYZE <b>${esc(h.last_analyze_at||'无记录')}</b></span></div>
+  ${(h.stale_stats_signals||[]).length?`<ul class="warns">${h.stale_stats_signals.map(x=>`<li><i>!</i><span>${esc(typeof x==='string'?x:JSON.stringify(x))}</span></li>`).join('')}</ul>`:''}
+  <div class="two" style="margin-top:12px"><div><h3 style="margin-top:0">列</h3><table class="tbl"><tbody>${(o.columns||[]).map(c=>`<tr><td><code>${esc(c.name)}</code></td><td>${esc(c.type)}</td><td>${c.nullable?'<span class="tag t-warn" style="margin:0">可为 NULL</span>':'NOT NULL'}</td></tr>`).join('')}</tbody></table></div>
+  <div><h3 style="margin-top:0">索引</h3><table class="tbl"><tbody>${(o.indexes||[]).map(i=>`<tr><td><code>${esc(i.definition||i.name)}</code></td><td class="n">${esc(i.size||'')}${num(i.idx_scan)?'<br>'+fmt(i.idx_scan)+' 次扫描':''}</td></tr>`).join('')||'<tr><td>没有索引</td></tr>'}</tbody></table></div></div>
+  ${(o.column_stats||[]).length?`<h3>列统计（pg_stats）</h3><div class="scroll"><table class="tbl"><thead><tr><th>列</th><th class="n">n_distinct</th><th class="n">null 比例</th><th class="n">相关性</th></tr></thead><tbody>${o.column_stats.map(c=>`<tr><td><code>${esc(c.column||c.name)}</code></td><td class="n">${fmt(c.n_distinct)}</td><td class="n">${fmt(c.null_frac)}</td><td class="n">${fmt(c.correlation)}</td></tr>`).join('')}</tbody></table></div>`:''}`},
+simulate_indexes(o){const c=o.cost_comparison||{};const r=c.cost_reduction_pct||0;const used=c.any_hypothetical_index_used;
+  return `<div class="hero"><div><div class="big ${used&&r>0?'ok':'m'}">${r>0?'↓':''}${pctf(Math.abs(r))}</div><p>计划代价 ${fmt(c.before_total_cost)} → ${fmt(c.after_total_cost)} <span class="src h">HypoPG 估算</span></p></div>
+  <div>${(o.candidate_indexes||[]).map(i=>`<div class="ci"><code>${esc(i.ddl)}</code><span>${i.chosen_by_planner?'<span class="tag t-ok" style="margin:0">规划器选用</span>':'<span class="tag t-mute" style="margin:0">未被选用</span>'}<br><span class="qm">约 ${esc(i.estimated_size||bytes(i.estimated_bytes))}</span></span></div>`).join('')}</div></div>
+  <div class="two"><div class="pane"><div class="pt"><span>加索引前</span><span>${fmt(c.before_total_cost)}</span></div><pre class="tree">${esc(treeOf(o.before_plan))}</pre></div><div class="pane"><div class="pt"><span>加虚拟索引后</span><span>${fmt(c.after_total_cost)}</span></div><pre class="tree">${esc(treeOf(o.after_plan))}</pre></div></div>
+  <p class="note">HypoPG 在同一连接里创建虚拟索引，不写盘、不加锁，只影响普通 EXPLAIN 的计划选择；它不能执行查询，所以这里只有规划器代价，没有实测的 buffers 与耗时。</p>`},
+compare_queries(o){const e=o.equivalence||{},p=o.performance_delta||{};const same=e.results_identical;
+  const bar=(l,a,b,src,fn)=>{if(!num(a)||!num(b))return '';const mx=Math.max(a,b,1e-9);return `<div class="m"><span class="ml">${l} <span class="src ${src[0]}">${src[1]}</span></span><div class="mb"><div><i style="width:${a/mx*100}%"></i></div><span>${fn(a)}</span></div><div class="mb a${b>a?' worse':''}"><div><i style="width:${b/mx*100}%"></i></div><span>${fn(b)}</span></div></div>`};
+  const zero=e.original_row_count===0&&e.rewritten_row_count===0;
+  return `<div class="verdict ${same?'ok':'bad'}"><div class="vb"><span>${same?'✓':'✗'}</span></div><div><b>${same?'结果完全一致':'结果不一致，这个改写不能用'}</b><small>REPEATABLE READ 只读事务内真实执行两条 SQL，比对结果多重集</small></div></div>
+  <ul class="checks"><li class="${e.row_count_match?'ok':'bad'}"><i>${e.row_count_match?'✓':'✗'}</i><span>行数：原 ${fmt(e.original_row_count)}，改写后 ${fmt(e.rewritten_row_count)}</span></li><li class="${e.column_count_match?'ok':'bad'}"><i>${e.column_count_match?'✓':'✗'}</i><span>列数：${fmt(e.original_column_count)} / ${fmt(e.rewritten_column_count)}</span></li><li class="${e.multiset_hash_match?'ok':'bad'}"><i>${e.multiset_hash_match?'✓':'✗'}</i><span>多重集哈希${e.multiset_hash_match?'一致':'不一致'}（${esc(e.comparison_method||'')}）</span></li>${zero?'<li class="warn"><i>!</i><span>两边都返回 0 行：这组参数下的一致不足以证明等价，最好换一组有结果的参数再比</span></li>':''}</ul>
+  <h3>性能对比（上：原 SQL，下：改写后）</h3>
+  ${bar('Shared buffers',p.original_shared_buffers,p.rewritten_shared_buffers,['r','实测'],fmt)}
+  ${bar('计划代价',p.original_total_cost,p.rewritten_total_cost,['h','估算'],fmt)}
+  ${bar('执行耗时',p.original_exec_time_ms,p.rewritten_exec_time_ms,['i','仅供参考'],msf)}
+  <div class="two" style="margin-top:14px"><div class="pane"><div class="pt"><span>原 SQL</span></div><pre>${esc((o.original||{}).sql||'')}</pre><pre class="tree">${esc(treeOf(o.original))}</pre></div><div class="pane"><div class="pt"><span>改写后</span><button class="cp" data-c="${esc((o.rewritten||{}).sql||'')}">复制</button></div><pre>${esc((o.rewritten||{}).sql||'')}</pre><pre class="tree">${esc(treeOf(o.rewritten))}</pre></div></div>`},
+};
+function errorCard(s){const o=out(s);let e=(o&&o.error)||{};if(typeof e==='string')e={message:e};
+  return `<div class="verdict warn"><div class="vb"><span>!</span></div><div><b>${esc(e.error_code||'工具返回错误')}</b><small>工具没有抛异常，而是返回结构化的纠错提示，模型据此修正下一次调用</small></div></div>
+  <p class="rat">${esc(e.message||(typeof s.output==='string'?s.output:''))}</p>
+  ${e.hint?`<h3>提示（hint）</h3><p class="rat">${esc(e.hint)}</p>`:''}${e.next_action?`<h3>下一步（next_action）</h3><p class="rat">${esc(typeof e.next_action==='string'?e.next_action:JSON.stringify(e.next_action))}</p>`:''}`;
+}
+function submitCard(s){const a=s.args||{},g=s.grade,st=a.statements||[];
+  return `<div class="verdict ok"><div class="vb"><span>✓</span></div><div><b>${esc(RC[a.root_cause]||a.root_cause||'未给出根因')}</b><small>根因类别 <code>${esc(a.root_cause||'')}</code> · 修复方式：${esc(FIX[a.fix_type]||a.fix_type||'')}</small></div></div>
+  ${st.map((x,i)=>`<div class="code"><div class="cl"><span>修复语句${st.length>1?' '+(i+1):''}</span><button class="cp" data-c="${esc(x)}">复制</button></div><pre>${esc(x)}</pre></div>`).join('')}
+  ${a.rationale?`<h3>诊断依据</h3><div class="rat">${esc(a.rationale)}</div>`:''}
+  ${g?gradeBlock(g):''}
+  <div class="exp"><button class="cp xl" data-md="1">复制诊断报告（Markdown）</button><span>含根因、证据、修复语句${g?'与评测结果':''}，可直接贴进工单或 PR</span></div>`;
+}
+function gradeBlock(g){const pass=g.status==='pass';
+  return `<div class="gr"><h3>基准评测结果 <span class="src g">在隔离克隆库上执行修复后实测</span></h3>
+  <div class="verdict ${pass?'ok':'bad'}" style="margin:10px 0 6px"><div class="vb"><span>${pass?'✓':'✗'}</span></div><div><b>${pass?'通过':'未通过'}${num(g.reduction_pct)?' · 读取块数 ↓'+pctf(g.reduction_pct):''}</b><small>${esc(g.reason||'')}</small></div></div>
+  <div class="mets"><span>修复前 <b>${fmt(g.baseline_blocks)}</b> 块 · <b>${msf(g.baseline_ms)}</b></span><span>修复后 <b>${fmt(g.post_fix_blocks)}</b> 块 · <b>${msf(g.post_fix_ms)}</b></span>${g.added_index_bytes?`<span>新增索引 <b>${bytes(g.added_index_bytes)}</b></span>`:''}${g.root_cause_expected?`<span>根因判断 <b>${g.root_cause_correct?'正确':'不正确'}</b>（期望：${esc(RC[g.root_cause_expected]||g.root_cause_expected)}）</span>`:''}</div>
+  ${(g.equivalence_checks||[]).length?`<ul class="checks">${g.equivalence_checks.map(x=>`<li class="${x.results_identical?'ok':'bad'}"><i>${x.results_identical?'✓':'✗'}</i><span>参数 <code>${esc(JSON.stringify(x.params))}</code> 下结果${x.results_identical?'一致':'不一致'}</span></li>`).join('')}</ul>`:''}</div>`;
+}
+const rawBox=s=>`<details class="raw"><summary>查看工具入参与原始返回</summary><div class="rl">入参</div><pre>${esc(JSON.stringify(s.args,null,2))}</pre><div class="rl">返回</div><pre>${esc(typeof s.output==='string'?s.output:JSON.stringify(s.output,null,2))}</pre></details>`;
+function thinkBox(m){
+  if(!m)return '';
+  const c=(m.content||'').trim(),r=(m.reasoning||'').trim();
+  if(!c&&!r)return '';
+  const N=320,src=c||r,head=src.length>N?src.slice(0,N).replace(/\s+\S*$/,'')+' …':src;
+  const more=[];
+  if(src.length>N)more.push(`<details><summary>展开全文（${fmt(src.length)} 字）</summary><div>${esc(src)}</div></details>`);
+  if(c&&r)more.push(`<details><summary>展开模型的思考过程（${fmt(r.length)} 字）</summary><div>${esc(r)}</div></details>`);
+  return `<div class="think"><b>AI ${c?'说明':'推理'} · 第 ${esc(m.step)} 轮</b>${esc(head)}${more.join('')}</div>`;
+}
+
+/* ------------------------------------------------------------ 渲染 */
+let D=derive([]);
+function render(){
+  D=derive(S.events.slice(0,S.shown));
+  const n=D.steps.length;
+  if(S.follow||S.sel>=n)S.sel=n-1;
+  renderMeta();renderSteps();renderKpis(D);renderCard();renderControls();
+}
+function curSql(){
+  const m=D.meta;
+  return (m&&m.sql)||D.steps.map(s=>(s.args||{}).sql||(s.args||{}).original_sql).find(Boolean)||'';
+}
+function renderMeta(){
+  const m=D.meta,sql=curSql();
+  const pend=S.mode==='live'&&!m?(S.own.trim()||(S.pick&&S.pick.sql)):'';
+  $('#sql').textContent=sql||pend||(m?'（由 AI 从 pg_stat_statements 中自行找出最慢的查询）':'还没有选择');
+  const bits=[];
+  if(m){bits.push(m.source==='web'?'实时诊断':'基准评测轨迹');if(m.model)bits.push('模型 '+m.model);if(m.scenario)bits.push('场景 '+m.scenario)}
+  if(D.models)bits.push(`${D.models} 轮推理`);
+  const tc=D.steps.filter(s=>s.kind==='tool').length,er=D.steps.filter(s=>s.kind==='tool'&&isErr(s)).length;
+  if(tc)bits.push(`${tc} 次工具调用${er?`（${er} 次纠错）`:''}`);
+  if(D.cost)bits.push('费用 '+usd(D.cost));
+  $('#meta').innerHTML=bits.map(b=>`<span>${esc(b)}</span>`).join('');
+}
+function renderSteps(){
+  $('#cnt').textContent=D.steps.length?`${D.steps.length} 步`:'';
+  $('#steps').innerHTML=D.steps.map((s,i)=>{const v=verdict(s);
+    return `<li class="st ${VCLS[v]}${i===S.sel?' sel':''}"><button data-s="${i}"><span class="dot">${s.kind==='submit'?'✓':i+1}</span><span><span class="tt">${esc(title(s))}</span><code class="tool">${esc(s.name)}</code><span class="tag ${TCLS[v]}">${TAGT[v]}</span><span class="ev">${esc(brief(s))}</span></span></button></li>`}).join('');
+  const live=S.mode==='live'&&S.run&&!D.done;
+  $('#thinking').innerHTML=D.thinking?'<div class="thinking"><span class="spin"></span>模型正在思考下一步…</div>'
+    :D.done&&D.done.error?`<div class="err" style="margin-top:10px">诊断中断：${esc(D.done.error)}</div>`
+    :D.done&&D.done.stop_reason==='cancelled'?'<div class="thinking">诊断已取消</div>'
+    :D.done&&!D.submit?`<div class="err" style="margin-top:10px">模型没有提交结论（${esc(D.done.stop_reason)}）</div>`:'';
+  const total=S.events.length;
+  $('#bar').style.width=(total?S.shown/total*100:0)+'%';
+  $('#prog').classList.toggle('live',!!live);
+}
+function renderCard(){
+  const c=$('#card'),s=D.steps[S.sel];
+  if(!s){
+    c.innerHTML=S.mode==='live'
+      ?(S.info&&S.info.live?(S.run&&!D.done?'<div class="wait" style="justify-content:center"><span class="spin"></span>正在启动 MCP 服务与模型…</div>':'<div class="empty">从左侧选一条慢 SQL，或粘贴你自己的 SQL，点“开始诊断”。<br>AI 会通过真实的 MCP 工具取证，每一步都会出现在这里。</div>'):'<div class="empty">没有连接数据库，只能回放。<br>用 <code>--dsn</code> 启动可以开启实时诊断。</div>')
+      :'<div class="empty">从左侧选一条轨迹，或点“▶ 回放”从头播放。</div>';
+    return;
+  }
+  const v=verdict(s);
+  const head=`<div class="ch"><code class="tool">${esc(s.name)}</code><span class="tag ${TCLS[v]}">${TAGT[v]}</span><span class="dur">${num(s.ms)?'工具耗时 '+msf(s.ms):''}</span></div><h2>${esc(title(s))}</h2>${thinkBox(s.model)}`;
+  if(s.running){c.innerHTML=head+`<div class="wait"><span class="spin"></span>正在调用 <code>${esc(s.name)}</code> …</div><details class="raw"><summary>查看入参</summary><pre>${esc(JSON.stringify(s.args,null,2))}</pre></details>`;return}
+  let body;
+  if(s.kind==='submit')body=submitCard(s);
+  else if(isErr(s))body=errorCard(s);
+  else if(R[s.name]&&out(s)){try{body=R[s.name](out(s),s)}catch(e){body='<p class="note">这个返回结构无法渲染，见下方原始返回。</p>'}}
+  else body=`<pre class="tree">${esc(typeof s.output==='string'?s.output:JSON.stringify(s.output,null,2))}</pre>`;
+  c.innerHTML=head+body+(s.kind==='submit'?'':rawBox(s));
+}
+function renderControls(){
+  const total=S.events.length,replay=S.mode==='replay';
+  $('#play').hidden=!replay;$('#step').hidden=!replay;$('#speeds').hidden=!replay;
+  $('#play').textContent=S.playing?'❚❚ 暂停':S.shown>0&&S.shown<total?'▶ 继续回放':'▶ 回放';
+  $('#play').disabled=!total;$('#step').disabled=!total;
+  $('#modes').hidden=!!S.demo;
+  document.querySelectorAll('#modes button').forEach(b=>{const on=b.dataset.mode===S.mode;b.classList.toggle('on',on);b.setAttribute('aria-selected',String(on))});
+}
+
+/* ------------------------------------------------------------ 左侧列表 */
+const goHint=()=>S.own.trim()?'将诊断你粘贴的 SQL':S.pick?'将诊断左侧选中的查询':'不选也可以：AI 会自己从 pg_stat_statements 里找最慢的查询';
+function renderList(){
+  const L=$('#list');
+  if(S.mode==='live'){
+    if(!S.info||!S.info.live){L.innerHTML='<div class="lbl">实时诊断</div><p class="hint">没有配置数据库。用 <code>--dsn</code>（只读账号）启动后，这里会列出 pg_stat_statements 里的慢查询。</p>';return}
+    const qs=(S.slow&&S.slow.queries)||[],tot=qs.reduce((s,q)=>s+(q.total_time_ms||0),0);
+    const running=S.run&&!derive(S.runEvents).done;
+    const miss=S.info.model.missing_keys||[];
+    L.innerHTML=`<div class="lbl">慢 SQL · pg_stat_statements <button class="cp" id="reload">刷新</button></div>
+    ${S.slowErr?`<div class="err">${esc(S.slowErr)}</div>`:''}
+    ${S.slow===null&&!S.slowErr?'<div class="thinking"><span class="spin"></span>正在读取…</div>':''}
+    ${S.slow&&!qs.length&&!S.slowErr?'<p class="hint">没有找到慢查询。可以在下面粘贴一条 SQL。</p>':''}
+    ${qs.map((q,i)=>`<button class="q${S.pick&&S.pick.query_id===q.query_id?' on':''}" data-qi="${i}"><code>${esc(q.sql)}</code><span class="qm"><b>${msf(q.mean_time_ms)}</b> 平均 · ${fmt(q.calls)} 次 · ${fmt(Math.round(q.mean_shared_buffers||0))} buffers</span><span class="qs"><i style="width:${tot?q.total_time_ms/tot*100:0}%"></i></span></button>`).join('')}
+    <div class="own"><div class="lbl" style="margin:0 0 6px">或粘贴一条 SQL</div><textarea id="ownsql" spellcheck="false" placeholder="SELECT ...">${esc(S.own)}</textarea>
+    <div class="row"><button class="cp xl" id="go" ${running||miss.length?'disabled':''}>${running?'诊断进行中…':'开始诊断'}</button>${running?'<button class="cp" id="stop" style="height:40px">停止</button>':''}</div>
+    <p class="hint"><span id="gohint">${goHint()}</span>。模型 ${esc(S.info.model.name)}，最多 ${esc(S.info.max_steps)} 轮。</p>
+    ${miss.length?`<div class="err">缺少模型密钥 ${esc(miss.join(', '))}，请在 .env 里配置后重启。</div>`:''}
+    ${S.startErr?`<div class="err">${esc(S.startErr)}</div>`:''}</div>`;
+    return;
+  }
+  const items=S.trajs,web=items.filter(t=>t.source==='web'),bench=items.filter(t=>t.source!=='web');
+  const scen=[...new Set(bench.map(t=>t.scenario).filter(Boolean))].sort();
+  const f=bench.filter(t=>(!S.filter.scenario||t.scenario===S.filter.scenario)&&(S.filter.status==='all'||t.status===S.filter.status));
+  const shown=f.slice(0,60);
+  const row=t=>`<button class="q${S.traj===t.id?' on':''}" data-t="${esc(t.id)}"><span class="qn">${esc(t.source==='web'?(t.sql||'实时诊断（自动找最慢查询）').slice(0,70):t.scenario)}</span><span class="qm">${esc(t.model||'')} · ${fmt(t.steps)} 轮 · ${fmt(t.tool_calls)} 次调用${num(t.cost_usd)?' · '+usd(t.cost_usd):''}</span><span class="qm">${t.status==='pass'?'<span class="ok">通过</span>':t.status?`<span class="${t.status==='submitted'?'':'bad'}">${esc(t.status==='submitted'?'已提交':t.status)}</span>`:''}${num(t.reduction_pct)?` · 读取块数 ↓${pctf(t.reduction_pct)}`:''}${t.started_utc&&t.source==='web'?' · '+esc(localTime(t.started_utc)):''}</span></button>`;
+  L.innerHTML=`${web.length?`<div class="lbl">我的实时诊断记录</div>${web.slice(0,8).map(row).join('')}`:''}
+  ${bench.length?`<div class="lbl" style="margin-top:6px">基准评测轨迹 · ${fmt(bench.length)} 条</div>
+  ${scen.length>1?`<select class="fsel" id="fscen" aria-label="场景"><option value="">全部场景</option>${scen.map(s=>`<option${s===S.filter.scenario?' selected':''}>${esc(s)}</option>`).join('')}</select>`:''}
+  <div class="chips">${[['pass','只看通过'],['all','全部']].map(([k,l])=>`<button class="chip${S.filter.status===k?' on':''}" data-fs="${k}">${l}</button>`).join('')}</div>
+  ${shown.map(row).join('')}${f.length>shown.length?`<p class="hint">还有 ${f.length-shown.length} 条，选一个场景缩小范围。</p>`:''}${!f.length?'<p class="hint">没有符合条件的轨迹。</p>':''}`:''}
+  ${!items.length?'<p class="hint">没有找到轨迹。用 <code>--results-dir</code> 指定基准评测结果目录。</p>':''}`;
+}
+
+/* ------------------------------------------------------------ 数据 */
+async function api(path,opt){const r=await fetch(path,opt);const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j}
+async function loadSlow(){S.slow=null;S.slowErr='';renderList();
+  try{const j=await api('/api/slow-queries');if(j.ok===false)throw new Error((j.error&&j.error.message)||'读取失败');S.slow=j}catch(e){S.slowErr='读取慢查询失败：'+e.message;S.slow={queries:[]}}
+  if(S.mode==='live')renderList()}
+async function loadTrajs(){
+  if(S.demo){S.trajs=S.demo.items;return}
+  try{S.trajs=(await api('/api/trajectories')).items}catch(e){S.trajs=[]}
+}
+const expand=evs=>evs.flatMap(ev=>ev.type==='tool'?[{type:'tool_start',call_id:ev.call_id,name:ev.name,args:ev.args},ev]:[ev]);
+async function openTraj(id){
+  stopPlay();
+  S.traj=id;let evs=[];
+  if(S.demo)evs=S.demo.events[id]||[];else{try{evs=(await api('/api/trajectories/'+encodeURIComponent(id))).events}catch(e){evs=[]}}
+  if(S.traj!==id||S.mode!=='replay')return;
+  S.events=expand(evs);S.shown=S.events.length;S.follow=false;
+  const d=derive(S.events);S.sel=d.steps.findIndex(s=>s.kind==='submit');if(S.sel<0)S.sel=d.steps.length-1;
+  renderList();render();
+}
+function closeStream(){if(S.es){S.es.close();S.es=null}}
+async function startRun(){
+  S.startErr='';
+  const own=S.own.trim();const body=own?{sql:own}:S.pick?{sql:S.pick.sql,query_id:S.pick.query_id}:{};
+  $('#go').disabled=true;
+  try{
+    const j=await api('/api/runs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    closeStream();S.run=j.id;S.runEvents=[];S.events=S.runEvents;S.shown=0;S.follow=true;S.sel=-1;
+    const es=new EventSource('/api/runs/'+j.id+'/events');S.es=es;
+    es.onmessage=m=>{let ev;try{ev=JSON.parse(m.data)}catch(e){return}
+      S.runEvents.push(ev);
+      if(S.mode==='live'){S.shown=S.events.length;render()}
+      if(ev.type==='done'){renderList();loadTrajs()}};
+    es.addEventListener('end',()=>{closeStream();renderList()});
+  }catch(e){S.startErr=e.message}
+  renderList();render();
+}
+
+/* ------------------------------------------------------------ 回放 */
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const delay=ev=>({start:300,model_wait:500,model:1200,tool_start:900,tool:900,submit:1300,grade:1000}[ev.type]||200);
+async function play(){
+  const t=++S.tok;if(S.shown>=S.events.length)S.shown=0;
+  S.playing=true;S.follow=true;render();
+  while(S.shown<S.events.length){await wait(delay(S.events[S.shown])/S.sp);if(t!==S.tok)return;S.shown++;render()}
+  S.playing=false;render();
+}
+function stopPlay(){S.tok++;S.playing=false}
+function stepOnce(){stopPlay();S.follow=true;
+  if(S.shown>=S.events.length)S.shown=0;
+  const fin=k=>derive(S.events.slice(0,k)).steps.filter(s=>!s.running).length;
+  const n0=fin(S.shown);
+  while(S.shown<S.events.length){S.shown++;if(fin(S.shown)>n0)break}
+  render();
+}
+function next(){if(S.playing)return;if(S.sel<D.steps.length-1){S.follow=false;S.sel++;renderSteps();renderCard()}else if(S.mode==='replay'&&S.shown<S.events.length)stepOnce()}
+function prev(){if(S.playing||S.sel<=0)return;S.follow=false;S.sel--;renderSteps();renderCard()}
+
+/* ------------------------------------------------------------ 报告 */
+function md(){
+  const s=D.submit;if(!s)return '';const a=s.args||{},g=s.grade,m=D.meta||{};
+  const L=['# 慢 SQL 诊断报告','',`- 来源：${m.source==='web'?'实时诊断':'基准评测轨迹'}${m.scenario?'（'+m.scenario+'）':''}`,`- 模型：${m.model||''} · ${D.models} 轮推理 · ${D.steps.filter(x=>x.kind==='tool').length} 次工具调用${D.cost?' · '+usd(D.cost):''}`,'','## 被诊断的 SQL','','```sql',curSql()||$('#sql').textContent,'```','',
+    '## 结论','',`- 根因：${RC[a.root_cause]||a.root_cause}（\`${a.root_cause}\`）`,`- 修复方式：${FIX[a.fix_type]||a.fix_type}`,''];
+  (a.statements||[]).forEach(x=>L.push('```sql',x,'```',''));
+  L.push('## 关键指标','');
+  kpis(D).forEach(([,l,v,sub,,src])=>{if(v!=='…'&&v!=='—')L.push(`- ${l}：${v}（${sub}${src?'；'+src:''}）`)});
+  L.push('','## 诊断过程','');
+  D.steps.forEach((x,i)=>L.push(`${i+1}. ${title(x)}（\`${x.name}\`）— ${TAGT[verdict(x)]}：${brief(x)}`));
+  if(a.rationale)L.push('','## 诊断依据','',a.rationale);
+  if(g)L.push('','## 基准评测（隔离克隆库实测）','',`- ${g.status==='pass'?'通过':'未通过'}：${g.reason||''}`,`- 读取块数 ${fmt(g.baseline_blocks)} → ${fmt(g.post_fix_blocks)}，耗时 ${msf(g.baseline_ms)} → ${msf(g.post_fix_ms)}`);
+  L.push('','> 由 pg-diag-mcp 诊断台生成。HypoPG 结果为规划器估算；compare_queries 为只读事务内单组参数实测。');
+  return L.join('\n');
+}
+function copy(txt,b){
+  if(!b.dataset.o)b.dataset.o=b.textContent;
+  const done=m=>{b.textContent=m;clearTimeout(b._t);b._t=setTimeout(()=>{b.textContent=b.dataset.o},1400)};
+  const fb=()=>{try{const t=document.createElement('textarea');t.value=txt;t.setAttribute('readonly','');t.style.cssText='position:fixed;top:0;left:0;opacity:0';document.body.appendChild(t);t.select();const ok=document.execCommand('copy');t.remove();done(ok?'已复制':'复制失败')}catch(e){done('复制失败')}};
+  try{if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(txt).then(()=>done('已复制'),fb);else fb()}catch(e){fb()}
+}
+
+/* ------------------------------------------------------------ 连接信息 */
+function renderConn(){
+  const i=S.info,b=$('#conn'),p=$('#pop');
+  if(S.demo){b.innerHTML='静态演示<b>真实轨迹 ▾</b>';p.innerHTML=`<h3>这是静态演示</h3><ul><li><i>✓</i><span>页面里的轨迹来自 pg-diag-mcp 基准评测的真实运行记录，工具输出未经修改</span></li><li><i>✓</i><span>“评测实测”的数字由评测程序在隔离克隆库上执行修复后测得</span></li><li><i>✓</i><span>本地运行 <code>python -m pg_diag_mcp.web --dsn …</code> 可以对自己的库做实时诊断</span></li></ul>`;return}
+  if(!i){b.innerHTML='未连接后端<b>详情 ▾</b>';p.innerHTML='<h3>没有连接到诊断台后端</h3><p>用 python -m pg_diag_mcp.web 启动后再打开这个页面。</p>';return}
+  b.innerHTML=!i.live?'未连接数据库<b>只能回放 ▾</b>':i.db?`${esc(i.db.database)} · PostgreSQL ${esc(i.db.pg_major_version)}<b>只读连接 ▾</b>`:'数据库连接失败<b>详情 ▾</b>';
+  const sf=i.safety||{};
+  p.innerHTML=`<h3>连接与安全边界</h3>${i.db_error?`<div class="err" style="margin-bottom:10px">${esc(i.db_error.message||JSON.stringify(i.db_error))}</div>`:''}<ul>
+  <li><i>✓</i><span>只读角色（<code>pg_read_all_data</code> + <code>pg_read_all_stats</code>），再加一层 sqlglot 语法树检查：只放行单条语句，拦截可写 CTE</span></li>
+  ${i.live?`<li><i>✓</i><span><code>statement_timeout = ${fmt(sf.statement_timeout_ms)} ms</code> · <code>lock_timeout = ${fmt(sf.lock_timeout_ms)} ms</code>${sf.allow_write_analyze?'':' · 写语句不允许 EXPLAIN ANALYZE'}</span></li>`:''}
+  <li><i>✓</i><span><code>simulate_indexes</code> 用 HypoPG 在同一连接里建虚拟索引：不写盘、不加锁，只给出规划器代价估算</span></li>
+  <li><i>✓</i><span><code>compare_queries</code> 在 REPEATABLE READ 只读事务里真实执行两条 SQL，比对结果多重集和 shared buffers</span></li>
+  <li><i>✓</i><span>从不执行 DDL、VACUUM、ANALYZE；所有修复都要人工确认后上线</span></li></ul>
+  ${i.db?`<p>扩展：${esc(Object.entries(i.db.extensions||{}).map(([k,v])=>k+' '+v).join(' · '))}<br>${esc(Object.entries(i.db.settings||{}).map(([k,v])=>k+'='+v).join(' · '))}</p>`:''}
+  <p>模型：${esc(i.model.name)}（${esc(i.model.litellm_model)}）</p>`;
+}
+
+/* ------------------------------------------------------------ 粘贴执行计划（纯前端） */
+function parsePlan(txt){
+  let j=JSON.parse(txt);if(Array.isArray(j))j=j[0];
+  const rootN=j&&(j.Plan||j);
+  if(!rootN||!rootN['Node Type'])throw new Error('没有找到 Plan 节点。请粘贴 EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) 的完整输出。');
+  if(rootN['Actual Total Time']==null)throw new Error('这是不带 ANALYZE 的计划，没有实际耗时。请加上 ANALYZE 再运行一次。');
+  const tm=k=>(k['Actual Total Time']||0)*(k['Actual Loops']??1);
+  const nodes=[];let id=0;
+  const walk=(n,par)=>{
+    const loops=n['Actual Loops']??1,kids=n.Plans||[];
+    const kidPar=/^Gather/.test(n['Node Type'])?(n['Workers Launched']??n['Workers Planned']??0)+1:par;
+    const tot=tm(n)/par,kt=kids.reduce((s,k)=>s+tm(k)/kidPar,0);
+    const rel=n['Relation Name']?' on '+n['Relation Name']:'',ix=n['Index Name']?' using '+n['Index Name']:'';
+    nodes.push({node_id:++id,node_type:n['Node Type'],target:n['Node Type']+rel+ix+(loops===0?'（未执行）':''),total_cost:n['Total Cost'],est_rows:n['Plan Rows']||0,
+      actual_rows_per_loop:n['Actual Rows']||0,actual_loops:loops,self_time_ms:Math.max(0,tot-kt),filter:n.Filter,index_cond:n['Index Cond']||n['Hash Cond'],rows_removed_by_filter:n['Rows Removed by Filter']});
+    kids.forEach(k=>walk(k,kidPar));
+  };
+  walk(rootN,1);
+  const mism=nodes.filter(n=>n.est_rows&&n.actual_rows_per_loop).map(n=>({node_id:n.node_id,target:n.target,est_rows:n.est_rows,actual_rows:n.actual_rows_per_loop,mismatch_factor:Math.round(Math.max(n.est_rows/n.actual_rows_per_loop,n.actual_rows_per_loop/n.est_rows)*10)/10})).filter(x=>x.mismatch_factor>=10).sort((a,b)=>b.mismatch_factor-a.mismatch_factor).slice(0,4);
+  const hit=rootN['Shared Hit Blocks'],read=rootN['Shared Read Blocks'];
+  return {summary_metrics:{mode:'analyze',total_cost:rootN['Total Cost'],execution_time_ms:(j['Execution Time']||rootN['Actual Total Time'])||0.001,total_shared_buffers:hit!=null?(hit||0)+(read||0):undefined,actual_rows:rootN['Actual Rows']},
+    hottest_nodes:nodes.slice().sort((a,b)=>b.self_time_ms-a.self_time_ms).slice(0,8),row_estimation_mismatches:mism};
+}
+function runParse(){const o=$('#pout'),t=$('#pj').value.trim();if(!t){o.innerHTML='<div class="err">先粘贴一段执行计划 JSON。</div>';return}
+  try{o.innerHTML=planBlock(parsePlan(t))}catch(e){o.innerHTML=`<div class="err">解析失败：${esc(e.message)}</div>`}}
+
+/* ------------------------------------------------------------ 主题 */
+const root=document.documentElement;
+const isDark=()=>root.dataset.theme?root.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches;
+const syncTheme=()=>{$('#theme').textContent=isDark()?'浅色':'深色'};
+try{const t=localStorage.getItem('sqldiag-theme');if(t)root.dataset.theme=t}catch(e){}
+syncTheme();new MutationObserver(syncTheme).observe(root,{attributes:true,attributeFilter:['data-theme']});
+
+/* ------------------------------------------------------------ 交互 */
+const ov=$('#ov');
+function setMode(m){if(S.mode===m)return;stopPlay();S.mode=m;
+  if(m==='live'){S.events=S.runEvents;S.shown=S.events.length;S.follow=true;if(S.info&&S.info.live&&S.slow===null)loadSlow()}
+  else{S.events=[];S.shown=0;S.traj=null}
+  renderList();render()}
+document.addEventListener('input',e=>{if(e.target.id==='ownsql'){S.own=e.target.value;const h=$('#gohint');if(h)h.textContent=goHint();if(!S.run)renderMeta()}});
+document.addEventListener('change',e=>{if(e.target.id==='fscen'){S.filter.scenario=e.target.value;renderList()}});
+document.addEventListener('click',e=>{
+  const pop=$('#pop');
+  if(pop.classList.contains('on')&&!e.target.closest('#pop,#conn')){pop.classList.remove('on');$('#conn').setAttribute('aria-expanded','false')}
+  if(e.target===ov){ov.classList.remove('on');return}
+  const b=e.target.closest('button');if(!b)return;
+  if(b.id==='conn'){const on=pop.classList.toggle('on');b.setAttribute('aria-expanded',String(on));return}
+  if(b.dataset.mode){setMode(b.dataset.mode);return}
+  if(b.id==='play'){S.playing?(stopPlay(),render()):play();return}
+  if(b.id==='step'){stepOnce();return}
+  if(b.dataset.sp){S.sp=+b.dataset.sp;document.querySelectorAll('#speeds button').forEach(x=>x.classList.toggle('on',x===b));return}
+  if(b.id==='theme'){const t=isDark()?'light':'dark';root.dataset.theme=t;try{localStorage.setItem('sqldiag-theme',t)}catch(err){}return}
+  if(b.id==='paste'){ov.classList.add('on');$('#pj').focus();return}
+  if(b.id==='close'){ov.classList.remove('on');return}
+  if(b.id==='parse'){runParse();return}
+  if(b.id==='clear'){$('#pj').value='';$('#pout').innerHTML='';return}
+  if(b.id==='reload'){loadSlow();return}
+  if(b.id==='go'){startRun();return}
+  if(b.id==='stop'){if(S.run)api('/api/runs/'+S.run+'/cancel',{method:'POST'}).catch(()=>{});return}
+  if(b.dataset.qi){const q=S.slow.queries[+b.dataset.qi];S.pick=S.pick&&S.pick.query_id===q.query_id?null:{sql:q.sql,query_id:q.query_id};renderList();if(!S.run)renderMeta();return}
+  if(b.dataset.t){openTraj(b.dataset.t);return}
+  if(b.dataset.fs){S.filter.status=b.dataset.fs;renderList();return}
+  if(b.dataset.s){S.follow=false;S.sel=+b.dataset.s;renderSteps();renderCard();return}
+  if(b.classList.contains('cp'))copy(b.id==='cpsql'?$('#sql').textContent:b.dataset.md?md():b.dataset.c||'',b);
+});
+document.addEventListener('keydown',e=>{
+  if(ov.classList.contains('on')){if(e.key==='Escape')ov.classList.remove('on');return}
+  if(e.key==='Escape'){$('#pop').classList.remove('on');$('#conn').setAttribute('aria-expanded','false');return}
+  if(e.target.closest('input,textarea,select'))return;
+  if(e.key===' '&&!e.target.closest('button,summary')&&S.mode==='replay'&&S.events.length){e.preventDefault();S.playing?(stopPlay(),render()):play()}
+  else if(e.key==='ArrowRight'){e.preventDefault();next()}
+  else if(e.key==='ArrowLeft'){e.preventDefault();prev()}
+});
+
+/* ------------------------------------------------------------ 启动 */
+(async()=>{
+  try{S.demo=JSON.parse($('#demo').textContent)}catch(e){S.demo=null}
+  if(!S.demo){try{S.info=await api('/api/info')}catch(e){S.info=null}}
+  S.mode=!S.demo&&S.info&&S.info.live?'live':'replay';
+  renderConn();
+  await loadTrajs();
+  renderList();render();
+  if(S.mode==='live')loadSlow();
+  else if(S.trajs.length){const first=S.demo?S.trajs[0]:(S.trajs.find(t=>t.status==='pass'&&/blind_007/.test(t.scenario||'')&&/flash-think/.test(t.model||''))||S.trajs.find(t=>t.status==='pass')||S.trajs[0]);openTraj(first.id)}
+})();
+}
+</script>
+</body>
+</html>

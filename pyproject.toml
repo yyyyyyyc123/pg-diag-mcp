@@ -43,6 +43,7 @@ dev = [
 
 [project.scripts]
 pg-diag-mcp = "pg_diag_mcp.cli:main"
+pg-diag-ui = "pg_diag_mcp.web.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pg_diag_mcp"]
