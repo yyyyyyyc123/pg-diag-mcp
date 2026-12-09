@@ -164,7 +164,7 @@ def convert_log(records: Iterable[dict[str, Any]], *, source: str) -> list[dict[
 class TrajectoryInfo:
     id: str
     path: Path
-    source: str  # "benchmark" | "web"
+    source: str  # "benchmark" | "web" | "sample"
     model: str | None
     profile: str | None
     scenario: str | None
@@ -216,17 +216,36 @@ def _summarize(path: Path, source: str) -> TrajectoryInfo | None:
     )
 
 
-class TrajectoryIndex:
-    """Logs under the given directories, indexed by an opaque id (never a client-given path)."""
+# A few recorded benchmark runs shipped inside the package, so replay works on a fresh install
+# with no results directory. Read relative to this file: it holds in a wheel as in a checkout.
+SAMPLES_DIR = Path(__file__).resolve().parent / "samples"
 
-    def __init__(self, benchmark_dirs: Iterable[Path], web_dir: Path | None) -> None:
+
+class TrajectoryIndex:
+    """Logs under the given directories, indexed by an opaque id (never a client-given path).
+
+    The bundled samples are listed only when the benchmark directories hold no trajectory, so a
+    checkout with real results is not shown the same runs twice."""
+
+    def __init__(self, benchmark_dirs: Iterable[Path], web_dir: Path | None,
+                 samples_dir: Path | None = SAMPLES_DIR) -> None:
         self._sources = [(Path(d), "benchmark") for d in benchmark_dirs]
         if web_dir is not None:
             self._sources.append((Path(web_dir), "web"))
+        self._samples = (Path(samples_dir), "sample") if samples_dir is not None else None
         self._cache: dict[Path, tuple[float, TrajectoryInfo | None]] = {}
 
     def _files(self) -> Iterator[tuple[Path, str]]:
-        for root, source in self._sources:
+        sources = list(self._sources)
+        if self._samples is not None and not any(
+            s == "benchmark" for _, s in self._iter(self._sources)
+        ):
+            sources.append(self._samples)
+        yield from self._iter(sources)
+
+    @staticmethod
+    def _iter(sources: list[tuple[Path, str]]) -> Iterator[tuple[Path, str]]:
+        for root, source in sources:
             if root.is_dir():
                 for p in sorted(root.rglob("*.jsonl")):
                     if p.name != "trials.jsonl":  # the batch summary, not a trajectory

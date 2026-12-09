@@ -2155,10 +2155,14 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "ruff" },
 ]
+web = [
+    { name = "litellm" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "litellm", marker = "extra == 'bench'", specifier = ">=1.55.0,<2" },
+    { name = "litellm", marker = "extra == 'web'", specifier = ">=1.55.0,<2" },
     { name = "matplotlib", marker = "extra == 'bench'", specifier = ">=3.9.0,<4" },
     { name = "mcp", specifier = ">=2.3.0,<3" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.0,<4" },
@@ -2168,7 +2172,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.7.0,<1" },
     { name = "sqlglot", specifier = ">=30.37.0,<31" },
 ]
-provides-extras = ["bench", "dev"]
+provides-extras = ["bench", "web", "dev"]
 
 [[package]]
 name = "pillow"

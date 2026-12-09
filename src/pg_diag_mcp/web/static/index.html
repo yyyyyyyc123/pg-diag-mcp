@@ -582,15 +582,16 @@ function renderList(){
     if(!S.info||!S.info.live){L.innerHTML='<div class="lbl">实时诊断</div><p class="hint">没有配置数据库。用 <code>--dsn</code>（只读账号）启动后，这里会列出 pg_stat_statements 里的慢查询。</p>';return}
     const qs=(S.slow&&S.slow.queries)||[],tot=qs.reduce((s,q)=>s+(q.total_time_ms||0),0);
     const running=S.run&&!derive(S.runEvents).done;
-    const miss=S.info.model.missing_keys||[];
+    const miss=S.info.model.missing_keys||[],noLite=S.info.model.litellm_installed===false;
     L.innerHTML=`<div class="lbl">慢 SQL · pg_stat_statements <button class="cp" id="reload">刷新</button></div>
     ${S.slowErr?`<div class="err">${esc(S.slowErr)}</div>`:''}
     ${S.slow===null&&!S.slowErr?'<div class="thinking"><span class="spin"></span>正在读取…</div>':''}
     ${S.slow&&!qs.length&&!S.slowErr?'<p class="hint">没有找到慢查询。可以在下面粘贴一条 SQL。</p>':''}
     ${qs.map((q,i)=>`<button class="q${S.pick&&S.pick.query_id===q.query_id?' on':''}" data-qi="${i}"><code>${esc(q.sql)}</code><span class="qm"><b>${msf(q.mean_time_ms)}</b> 平均 · ${fmt(q.calls)} 次 · ${fmt(Math.round(q.mean_shared_buffers||0))} buffers</span><span class="qs"><i style="width:${tot?q.total_time_ms/tot*100:0}%"></i></span></button>`).join('')}
     <div class="own"><div class="lbl" style="margin:0 0 6px">或粘贴一条 SQL</div><textarea id="ownsql" spellcheck="false" placeholder="SELECT ...">${esc(S.own)}</textarea>
-    <div class="row"><button class="cp xl" id="go" ${running||miss.length?'disabled':''}>${running?'诊断进行中…':'开始诊断'}</button>${running?'<button class="cp" id="stop" style="height:40px">停止</button>':''}</div>
+    <div class="row"><button class="cp xl" id="go" ${running||miss.length||noLite?'disabled':''}>${running?'诊断进行中…':'开始诊断'}</button>${running?'<button class="cp" id="stop" style="height:40px">停止</button>':''}</div>
     <p class="hint"><span id="gohint">${goHint()}</span>。模型 ${esc(S.info.model.name)}，最多 ${esc(S.info.max_steps)} 轮。</p>
+    ${noLite?`<div class="err">实时诊断需要 litellm，请先安装：<code>${esc(S.info.model.install_hint)}</code>。慢查询列表和回放不受影响。</div>`:''}
     ${miss.length?`<div class="err">缺少模型密钥 ${esc(miss.join(', '))}，请在 .env 里配置后重启。</div>`:''}
     ${S.startErr?`<div class="err">${esc(S.startErr)}</div>`:''}</div>`;
     return;
@@ -601,7 +602,7 @@ function renderList(){
   const shown=f.slice(0,60);
   const row=t=>`<button class="q${S.traj===t.id?' on':''}" data-t="${esc(t.id)}"><span class="qn">${esc(t.source==='web'?(t.sql||'实时诊断（自动找最慢查询）').slice(0,70):t.scenario)}</span><span class="qm">${esc(t.model||'')} · ${fmt(t.steps)} 轮 · ${fmt(t.tool_calls)} 次调用${num(t.cost_usd)?' · '+usd(t.cost_usd):''}</span><span class="qm">${t.status==='pass'?'<span class="ok">通过</span>':t.status?`<span class="${t.status==='submitted'?'':'bad'}">${esc(t.status==='submitted'?'已提交':t.status)}</span>`:''}${num(t.reduction_pct)?` · 读取块数 ↓${pctf(t.reduction_pct)}`:''}${t.started_utc&&t.source==='web'?' · '+esc(localTime(t.started_utc)):''}</span></button>`;
   L.innerHTML=`${web.length?`<div class="lbl">我的实时诊断记录</div>${web.slice(0,8).map(row).join('')}`:''}
-  ${bench.length?`<div class="lbl" style="margin-top:6px">基准评测轨迹 · ${fmt(bench.length)} 条</div>
+  ${bench.length?`<div class="lbl" style="margin-top:6px">${bench.every(t=>t.source==='sample')?'内置示例 · 基准评测的真实记录':'基准评测轨迹'} · ${fmt(bench.length)} 条</div>
   ${scen.length>1?`<select class="fsel" id="fscen" aria-label="场景"><option value="">全部场景</option>${scen.map(s=>`<option${s===S.filter.scenario?' selected':''}>${esc(s)}</option>`).join('')}</select>`:''}
   <div class="chips">${[['pass','只看通过'],['all','全部']].map(([k,l])=>`<button class="chip${S.filter.status===k?' on':''}" data-fs="${k}">${l}</button>`).join('')}</div>
   ${shown.map(row).join('')}${f.length>shown.length?`<p class="hint">还有 ${f.length-shown.length} 条，选一个场景缩小范围。</p>`:''}${!f.length?'<p class="hint">没有符合条件的轨迹。</p>':''}`:''}
@@ -782,7 +783,7 @@ document.addEventListener('keydown',e=>{
 (async()=>{
   try{S.demo=JSON.parse($('#demo').textContent)}catch(e){S.demo=null}
   if(!S.demo){try{S.info=await api('/api/info')}catch(e){S.info=null}}
-  S.mode=!S.demo&&S.info&&S.info.live?'live':'replay';
+  S.mode=!S.demo&&S.info&&S.info.live&&!S.info.db_error?'live':'replay';
   renderConn();
   await loadTrajs();
   renderList();render();

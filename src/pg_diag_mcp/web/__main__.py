@@ -21,6 +21,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Read-only PostgreSQL URI (default: $PG_DIAG_DSN). Without one, only replay works.")
     ap.add_argument("--model", default=DEFAULT_MODEL,
                     help=f"Model registry name (default: {DEFAULT_MODEL}).")
+    ap.add_argument("--registry", default=None,
+                    help="Model registry TOML (default: the bundled pg_diag_mcp/bench/model_registry.toml); "
+                    "copy it to add your own models.")
     ap.add_argument("--env-file", default=None,
                     help="KEY=VALUE file with API keys (default: ./.env if it exists). Values are never printed.")
     ap.add_argument("--results-dir", action="append", default=None,
@@ -37,7 +40,7 @@ def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
 
     from pg_diag_mcp.bench.matrix import load_env_file
-    from pg_diag_mcp.bench.model_registry import get_model
+    from pg_diag_mcp.bench.model_registry import DEFAULT_REGISTRY, get_model
 
     env_file = args.env_file or (".env" if Path(".env").is_file() else None)
     if env_file:
@@ -50,7 +53,7 @@ def main(argv: list[str] | None = None) -> None:
 
     from pg_diag_mcp.web.app import WebConfig, create_app
 
-    app = create_app(WebConfig(dsn=dsn, spec=get_model(args.model), benchmark_dirs=results,
+    app = create_app(WebConfig(dsn=dsn, spec=get_model(args.model, args.registry or DEFAULT_REGISTRY), benchmark_dirs=results,
                                runs_dir=runs_dir, max_steps=args.max_steps))
     if args.host not in {"127.0.0.1", "localhost", "::1"}:
         print("[web] warning: the console has no authentication; do not expose it beyond this machine")

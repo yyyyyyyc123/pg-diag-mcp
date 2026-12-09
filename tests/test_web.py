@@ -14,9 +14,9 @@ from starlette.testclient import TestClient
 
 from pg_diag_mcp.bench.model_registry import get_model
 from pg_diag_mcp.web.app import WebConfig, create_app
-from pg_diag_mcp.web.export_demo import MARK, build, pick
+from pg_diag_mcp.web.export_demo import MARK, build, pick, slim_record
 from pg_diag_mcp.web.live import build_user_prompt, new_run, run_live
-from pg_diag_mcp.web.trajectory import TrajectoryIndex, convert_log
+from pg_diag_mcp.web.trajectory import SAMPLES_DIR, TrajectoryIndex, convert_log
 
 SPEC = get_model("deepseek-flash-think")
 SUBMISSION = {"root_cause": "suboptimal_join_or_subquery", "fix_type": "rewrite",
@@ -104,7 +104,7 @@ def test_live_run_is_saved_and_replayable(tmp_path: Path) -> None:
     run = _run(tmp_path, completion, _FakeMcp())
     files = list(tmp_path.glob("web-*.jsonl"))
     assert len(files) == 1
-    index = TrajectoryIndex([], tmp_path)
+    index = TrajectoryIndex([], tmp_path, samples_dir=None)
     [info] = index.list()
     assert info.source == "web" and info.sql == "SELECT 1" and info.tool_calls == 1
     replay = index.events(info.id)
@@ -286,3 +286,71 @@ def test_bad_last_event_id_header_is_ignored() -> None:
                 assert resp.status_code == 200
                 body = "".join(resp.iter_text())
             assert '"type": "start"' in body
+
+
+def test_bundled_samples_ship_inside_the_package() -> None:
+    import pg_diag_mcp.web as web_pkg
+
+    assert SAMPLES_DIR == Path(web_pkg.__file__).resolve().parent / "samples"
+    files = sorted(SAMPLES_DIR.glob("*.jsonl"))
+    assert 3 <= len(files) <= 4
+    index = TrajectoryIndex([], None)
+    items = index.list()
+    assert len(items) == len(files)
+    assert all(t.source == "sample" and t.profile == "A" and t.status == "pass" for t in items)
+    for t in items:
+        events = index.events(t.id)
+        assert any(e["type"] == "grade" for e in events)
+        assert any(e["type"] == "submit" for e in events)
+
+
+def test_samples_hidden_when_real_results_exist(tmp_path: Path) -> None:
+    index = TrajectoryIndex([_bench_log(tmp_path)], None)
+    assert [t.source for t in index.list()] == ["benchmark"]
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert {t.source for t in TrajectoryIndex([empty], None).list()} == {"sample"}
+
+
+def test_samples_hold_no_local_or_secret_data() -> None:
+    import re
+
+    bad = re.compile(r"/Users/|/home/|C:\\\\|postgres(?:ql)?://|password|api[_-]?key|sk-[A-Za-z0-9]{16}",
+                     re.IGNORECASE)
+    for f in SAMPLES_DIR.glob("*.jsonl"):
+        text = f.read_text(encoding="utf-8")
+        assert not bad.search(text), f.name
+        meta = json.loads(text.splitlines()[0])
+        assert set(meta) <= {"type", "model", "profile", "scenario", "split", "max_steps", "model_spec"}
+
+
+def test_slim_record_keeps_only_replay_fields() -> None:
+    meta = {"type": "meta", "model": "m", "profile": "A", "tools": [1], "request_params": {},
+            "model_spec": {"name": "n", "price": {"source": "https://x"}}}
+    assert slim_record(meta) == {"type": "meta", "model": "m", "profile": "A", "model_spec": {"name": "n"}}
+    model = {"type": "model", "step": 1, "content": "c", "system_fingerprint": "fp", "tool_calls": []}
+    assert "system_fingerprint" not in slim_record(model)
+    assert slim_record({"type": "unknown"}) is None
+
+
+def test_live_needs_litellm(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pg_diag_mcp.web.app as web_app
+
+    monkeypatch.setattr(web_app, "_litellm_installed", lambda: False)
+    app = create_app(WebConfig(dsn=None, spec=SPEC))
+    with TestClient(app) as client:
+        model = client.get("/api/info").json()["model"]
+        assert model["litellm_installed"] is False and "--extra web" in model["install_hint"]
+    app = create_app(WebConfig(dsn="postgresql://unused", spec=SPEC))
+    with TestClient(app) as client:
+        resp = client.post("/api/runs", json={"sql": "SELECT 1"})
+        assert resp.status_code == 400 and "litellm" in resp.json()["error"]
+
+
+def test_missing_provider_key_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pg_diag_mcp.web.app import _missing_keys
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    assert "DEEPSEEK_API_KEY" in _missing_keys("deepseek/deepseek-flash")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
+    assert "DEEPSEEK_API_KEY" not in _missing_keys("deepseek/deepseek-flash")

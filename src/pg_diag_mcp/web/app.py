@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
 import json
+import os
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,6 +28,7 @@ from pg_diag_mcp.web.trajectory import TrajectoryIndex
 
 STATIC = Path(__file__).parent / "static"
 MAX_SQL_CHARS = 20_000
+INFO_DB_TIMEOUT_S = 8.0
 
 
 @dataclass
@@ -37,14 +41,34 @@ class WebConfig:
     max_concurrent_runs: int = 2
 
 
-def _missing_keys(model: str) -> list[str]:
-    try:
-        import litellm
+INSTALL_HINT = 'uv sync --extra web（或在仓库目录里 pip install -e ".[web]"）'
 
-        res = litellm.validate_environment(model=model)
-        return list(res.get("missing_keys") or [])
-    except Exception:
-        return []
+
+def _litellm_installed() -> bool:
+    return importlib.util.find_spec("litellm") is not None
+
+
+# LiteLLM does not know every model id (deepseek-flash, for one), so the usual key variables of
+# the common providers are checked here as well.
+_PROVIDER_KEYS = {"deepseek": "DEEPSEEK_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
+                  "openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY"}
+
+
+def _missing_keys(model: str) -> list[str]:
+    """Env variables the model still needs. Importing LiteLLM takes seconds: call from a thread."""
+    key = _PROVIDER_KEYS.get(model.split("/", 1)[0])
+    if key:
+        return [] if os.environ.get(key) else [key]
+    missing: list[str] = []
+    if _litellm_installed():
+        try:
+            import litellm
+
+            res = litellm.validate_environment(model=model)
+            missing += [k for k in res.get("missing_keys") or [] if k not in missing]
+        except Exception:
+            pass
+    return missing
 
 
 class Console:
@@ -53,13 +77,17 @@ class Console:
         self.runs: dict[str, Run] = {}
         self.index = TrajectoryIndex(cfg.benchmark_dirs, cfg.runs_dir)
         self._svc: DiagnosticService | None = None
+        self._svc_lock = threading.Lock()
+        self.db_config = ServerConfig.from_env(dsn_override=cfg.dsn) if cfg.dsn else None
 
     def svc(self) -> DiagnosticService:
-        if self._svc is None:
-            if not self.cfg.dsn:
-                raise RuntimeError("no database configured")
-            self._svc = DiagnosticService(ServerConfig.from_env(dsn_override=self.cfg.dsn))
-        return self._svc
+        """Created on first use. It may block on the database, so call it from a worker thread."""
+        with self._svc_lock:
+            if self._svc is None:
+                if self.db_config is None:
+                    raise RuntimeError("no database configured")
+                self._svc = DiagnosticService(self.db_config)
+            return self._svc
 
     def close(self) -> None:
         if self._svc is not None:
@@ -74,19 +102,26 @@ class Console:
         out: dict[str, Any] = {
             "live": bool(cfg.dsn),
             "model": {"name": cfg.spec.name, "litellm_model": cfg.spec.litellm_model,
-                      "missing_keys": _missing_keys(cfg.spec.litellm_model)},
+                      "missing_keys": await run_in_threadpool(_missing_keys, cfg.spec.litellm_model),
+                      "litellm_installed": _litellm_installed(), "install_hint": INSTALL_HINT},
             "max_steps": cfg.max_steps,
-            "replay": bool(cfg.benchmark_dirs or cfg.runs_dir),
+            "replay": True,
         }
-        if cfg.dsn:
-            svc = self.svc()
+        if self.db_config is not None:
+            dbc = self.db_config
             out["safety"] = {
-                "statement_timeout_ms": svc.config.statement_timeout_ms,
-                "lock_timeout_ms": svc.config.lock_timeout_ms,
-                "allow_write_analyze": svc.config.allow_write_analyze,
-                "profile": svc.config.ablation_profile,
+                "statement_timeout_ms": dbc.statement_timeout_ms,
+                "lock_timeout_ms": dbc.lock_timeout_ms,
+                "allow_write_analyze": dbc.allow_write_analyze,
+                "profile": dbc.ablation_profile,
             }
-            ov = await run_in_threadpool(svc.db_overview, "summary")
+            try:
+                ov = await asyncio.wait_for(
+                    run_in_threadpool(lambda: self.svc().db_overview("summary")), INFO_DB_TIMEOUT_S)
+            except TimeoutError:
+                ov = {"ok": False, "error": {"error_code": "DB_CONNECTION_ERROR", "message":
+                      f"{INFO_DB_TIMEOUT_S:g} 秒内没有连上数据库：检查 --dsn / PG_DIAG_DSN 和数据库是否在运行。"
+                      "回放与粘贴执行计划不受影响。"}}
             if ov.get("ok") is False:
                 out["db_error"] = ov.get("error")
             else:
@@ -106,13 +141,16 @@ class Console:
         sort_by = request.query_params.get("sort_by", "total_time")
         if sort_by not in {"total_time", "mean_time", "calls", "shared_buffers"}:
             sort_by = "total_time"
-        res = await run_in_threadpool(self.svc().find_slow_queries, sort_by, 15)
+        res = await run_in_threadpool(lambda: self.svc().find_slow_queries(sort_by, 15))
         return JSONResponse(res)
 
     async def start_run(self, request: Request) -> Response:
         if not self.cfg.dsn:
             return JSONResponse({"ok": False, "error": "未配置数据库（--dsn），只能回放"}, status_code=400)
-        missing = _missing_keys(self.cfg.spec.litellm_model)
+        if not _litellm_installed():
+            return JSONResponse({"ok": False, "error": f"实时诊断需要 litellm：{INSTALL_HINT}"},
+                                status_code=400)
+        missing = await run_in_threadpool(_missing_keys, self.cfg.spec.litellm_model)
         if missing:
             return JSONResponse({"ok": False, "error": f"缺少模型密钥：{', '.join(missing)}"},
                                 status_code=400)
