@@ -119,8 +119,11 @@ provider, copy the registry, add an entry with any [LiteLLM model id](https://do
 and pass `--registry my_models.toml --model my-model`.
 
 Other options: `--port`, `--max-steps`, `--runs-dir`, `--results-dir`, `--env-file`
-(`uv run pg-diag-ui --help`). The console binds to `127.0.0.1` and has no authentication:
-it is a local tool, not a service to expose. `python -m pg_diag_mcp.web.export_demo -o demo.html`
+(`uv run pg-diag-ui --help`). The console is a local tool with no user accounts: it binds to
+`127.0.0.1`, answers only requests addressed to a loopback name (against DNS rebinding), and
+refuses cross-site `POST`s and non-JSON run requests (against CSRF from other web pages).
+Binding any other address needs `--insecure-network`, which then requires a random access token
+printed in the start-up URL; anyone holding that URL can spend your API key. `python -m pg_diag_mcp.web.export_demo -o demo.html`
 writes a self-contained page with recorded runs embedded, for hosting a static demo.
 
 ## Benchmark Scenarios (M2)

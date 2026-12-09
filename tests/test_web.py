@@ -23,6 +23,11 @@ SUBMISSION = {"root_cause": "suboptimal_join_or_subquery", "fix_type": "rewrite"
               "statements": ["SELECT 1"], "rationale": "测试"}
 
 
+def _client(app: Any, port: int = 8765, **kw: Any) -> TestClient:
+    """The console accepts only loopback Host names (see web/guard.py), so not 'testserver'."""
+    return TestClient(app, base_url=f"http://127.0.0.1:{port}", **kw)
+
+
 def _call(cid: str, name: str, args: dict[str, Any]) -> SimpleNamespace:
     return SimpleNamespace(id=cid, function=SimpleNamespace(name=name, arguments=json.dumps(args)))
 
@@ -189,7 +194,7 @@ def test_convert_log_tolerates_plain_text_output() -> None:
 
 def test_api_replay_only(tmp_path: Path) -> None:
     app = create_app(WebConfig(dsn=None, spec=SPEC, benchmark_dirs=[_bench_log(tmp_path)], runs_dir=None))
-    with TestClient(app) as client:
+    with _client(app) as client:
         assert "慢 SQL 诊断台" in client.get("/").text
         info = client.get("/api/info").json()
         assert info["live"] is False and info["replay"] is True
@@ -218,7 +223,7 @@ def test_api_run_streams_over_sse(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(web_app, "run_live", scripted_run_live)
     monkeypatch.setattr(web_app, "_missing_keys", lambda model: [])
     app = create_app(WebConfig(dsn="postgresql://unused", spec=SPEC, runs_dir=None))
-    with TestClient(app) as client:
+    with _client(app) as client:
         started = client.post("/api/runs", json={"sql": "SELECT 1"}).json()
         assert started["ok"] is True
         events = []
@@ -235,7 +240,7 @@ def test_api_rejects_oversized_sql(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(web_app, "_missing_keys", lambda model: [])
     app = create_app(WebConfig(dsn="postgresql://unused", spec=SPEC))
-    with TestClient(app) as client:
+    with _client(app) as client:
         resp = client.post("/api/runs", json={"sql": "x" * (web_app.MAX_SQL_CHARS + 1)})
         assert resp.status_code == 400
 
@@ -280,7 +285,7 @@ def test_bad_last_event_id_header_is_ignored() -> None:
 
     asyncio.run(fill())
     app.state.console.runs[run.id] = run
-    with TestClient(app) as client:
+    with _client(app) as client:
         for header in ("abc", "-7"):
             with client.stream("GET", f"/api/runs/{run.id}/events",
                                headers={"Last-Event-ID": header}) as resp:
@@ -337,11 +342,11 @@ def test_live_needs_litellm(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(web_app, "_litellm_installed", lambda: False)
     app = create_app(WebConfig(dsn=None, spec=SPEC))
-    with TestClient(app) as client:
+    with _client(app) as client:
         model = client.get("/api/info").json()["model"]
         assert model["litellm_installed"] is False and "--extra web" in model["install_hint"]
     app = create_app(WebConfig(dsn="postgresql://unused", spec=SPEC))
-    with TestClient(app) as client:
+    with _client(app) as client:
         resp = client.post("/api/runs", json={"sql": "SELECT 1"})
         assert resp.status_code == 400 and "litellm" in resp.json()["error"]
 
@@ -353,3 +358,136 @@ def test_missing_provider_key_is_reported(monkeypatch: pytest.MonkeyPatch) -> No
     assert "DEEPSEEK_API_KEY" in _missing_keys("deepseek/deepseek-flash")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
     assert "DEEPSEEK_API_KEY" not in _missing_keys("deepseek/deepseek-flash")
+
+
+# ---------------------------------------------------------------- request guard (security)
+
+def _live_app(monkeypatch: pytest.MonkeyPatch, **cfg: Any):  # noqa: ANN202
+    """A live-capable app whose runs never start: start_run's checks are what is tested."""
+    import pg_diag_mcp.web.app as web_app
+
+    started: list[str] = []
+
+    async def no_run(run, **kw: Any) -> None:
+        started.append(run.id)
+
+    monkeypatch.setattr(web_app, "run_live", no_run)
+    monkeypatch.setattr(web_app, "_missing_keys", lambda model: [])
+    monkeypatch.setattr(web_app, "_litellm_installed", lambda: True)
+    return create_app(WebConfig(dsn="postgresql://unused", spec=SPEC, runs_dir=None, **cfg)), started
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.1:8765", "localhost", "localhost:9000",
+                                  "[::1]", "[::1]:8765", "LOCALHOST:8765"])
+def test_guard_accepts_loopback_hosts_with_or_without_port(host: str) -> None:
+    app = create_app(WebConfig(dsn=None, spec=SPEC))
+    with _client(app) as client:
+        assert client.get("/api/info", headers={"host": host}).status_code == 200
+
+
+@pytest.mark.parametrize("host", ["evil.example", "evil.example:8765", "127.0.0.1.evil.example",
+                                  "localhost.evil.example:8765", "10.0.0.5:8765", ""])
+def test_guard_rejects_other_hosts(host: str) -> None:
+    """DNS rebinding: another site's name pointed at 127.0.0.1 arrives as its own Host."""
+    app = create_app(WebConfig(dsn=None, spec=SPEC))
+    with _client(app) as client:
+        for path in ("/", "/api/info", "/api/trajectories"):
+            assert client.get(path, headers={"host": host}).status_code == 421
+
+
+def test_guard_accepts_the_bound_address_as_host() -> None:
+    app = create_app(WebConfig(dsn=None, spec=SPEC, bind_host="pgdiag.localhost"))
+    with _client(app) as client:
+        assert client.get("/api/info", headers={"host": "pgdiag.localhost:8765"}).status_code == 200
+
+
+def test_cross_site_post_cannot_start_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    app, started = _live_app(monkeypatch)
+    with _client(app) as client:
+        body = json.dumps({"sql": "SELECT 1"})
+        # The classic CSRF shape: text/plain needs no CORS preflight.
+        r = client.post("/api/runs", content=body, headers={
+            "content-type": "text/plain", "origin": "https://evil.example"})
+        assert r.status_code == 403
+        r = client.post("/api/runs", content=body, headers={
+            "content-type": "application/json", "origin": "https://evil.example"})
+        assert r.status_code == 403
+        r = client.post("/api/runs", content=body, headers={
+            "content-type": "application/json", "origin": "null"})
+        assert r.status_code == 403
+        r = client.post("/api/runs", content=body, headers={
+            "content-type": "application/json", "sec-fetch-site": "cross-site"})
+        assert r.status_code == 403
+        # Same port number on another host is another origin.
+        r = client.post("/api/runs", content=body, headers={
+            "content-type": "application/json", "origin": "http://localhost:8765"})
+        assert r.status_code == 403
+        assert started == []
+
+
+def test_non_json_body_is_refused_even_from_the_same_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    app, started = _live_app(monkeypatch)
+    with _client(app) as client:
+        for ctype in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data", ""):
+            r = client.post("/api/runs", content=b'{"sql": "SELECT 1"}', headers={
+                "content-type": ctype, "origin": "http://127.0.0.1:8765"})
+            assert r.status_code == 415, ctype
+        assert started == []
+
+
+def test_same_origin_json_post_starts_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    app, started = _live_app(monkeypatch)
+    with _client(app) as client:
+        r = client.post("/api/runs", json={"sql": "SELECT 1"}, headers={
+            "origin": "http://127.0.0.1:8765", "sec-fetch-site": "same-origin"})
+        assert r.status_code == 200 and r.json()["ok"] is True
+        # Non-browser clients send no Origin; a web page cannot drop it from a cross-site POST.
+        r = client.post("/api/runs", content=b'{"sql": "SELECT 2"}',
+                        headers={"content-type": "application/json; charset=utf-8"})
+        assert r.status_code == 200
+    assert len(started) == 2
+
+
+def test_cancel_and_other_posts_are_origin_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    app, _ = _live_app(monkeypatch)
+    with _client(app) as client:
+        rid = client.post("/api/runs", json={"sql": "SELECT 1"}).json()["id"]
+        evil = {"origin": "https://evil.example"}
+        assert client.post(f"/api/runs/{rid}/cancel", headers=evil).status_code == 403
+        assert client.post("/api/runs/nope/cancel", headers=evil).status_code == 403
+        assert client.post(f"/api/runs/{rid}/cancel",
+                           headers={"origin": "http://127.0.0.1:8765"}).status_code == 200
+
+
+def test_token_is_required_when_set_and_kept_in_a_cookie() -> None:
+    app = create_app(WebConfig(dsn=None, spec=SPEC, bind_host="0.0.0.0", token="s3cret-token"))
+    with _client(app) as client:
+        lan = {"host": "192.168.1.20:8765"}
+        assert client.get("/api/info", headers=lan).status_code == 401
+        assert client.get("/?token=wrong", headers=lan).status_code == 401
+        assert client.get("/api/info", headers={**lan, "authorization": "Bearer wrong"}).status_code == 401
+        first = client.get("/?token=s3cret-token", headers=lan)
+        assert first.status_code == 200
+        cookie = first.headers["set-cookie"]
+        assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
+        # The page's own later requests carry the cookie, not the query parameter.
+        assert client.get("/api/info", headers=lan).status_code == 200
+        client.cookies.clear()
+        assert client.get("/api/info", headers=lan).status_code == 401
+        assert client.get("/api/info", headers={**lan, "authorization": "Bearer s3cret-token"}).status_code == 200
+
+
+def test_cli_refuses_a_network_address_without_the_flag() -> None:
+    from pg_diag_mcp.web.__main__ import main
+
+    with pytest.raises(SystemExit) as exc:
+        main(["--host", "0.0.0.0", "--runs-dir", ""])
+    assert "insecure-network" in str(exc.value)
+
+
+def test_page_sends_json_to_start_runs() -> None:
+    """The bundled page must keep posting application/json, or the console stops working."""
+    from pg_diag_mcp.web.app import STATIC
+
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    assert "api('/api/runs',{method:'POST',headers:{'Content-Type':'application/json'}" in html

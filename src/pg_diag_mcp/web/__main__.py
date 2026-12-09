@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
+import sys
 from pathlib import Path
 
 from pg_diag_mcp.bench.agent_runner import DEFAULT_MAX_STEPS
@@ -15,7 +17,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="pg-diag-ui",
         description="Local web console: live AI diagnosis over the pg-diag-mcp tools, and replay "
-        "of recorded trajectories. Binds to 127.0.0.1; there is no authentication.",
+        "of recorded trajectories. Binds to 127.0.0.1 and accepts only same-origin requests "
+        "addressed to a loopback name.",
     )
     ap.add_argument("--dsn", default=None,
                     help="Read-only PostgreSQL URI (default: $PG_DIAG_DSN). Without one, only replay works.")
@@ -31,13 +34,29 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--runs-dir", default="runs/web",
                     help="Where live runs are saved for replay (default: runs/web). Empty to disable.")
     ap.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS)
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--host", default="127.0.0.1",
+                    help="Address to bind (default: 127.0.0.1). Anything but a loopback address "
+                    "needs --insecure-network.")
+    ap.add_argument("--insecure-network", action="store_true",
+                    help="Allow binding a non-loopback address. The console then requires a random "
+                    "access token, printed in the URL at start-up; anyone with that URL can run "
+                    "diagnoses with your API key and database role.")
     ap.add_argument("--port", type=int, default=8765)
     return ap
 
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
+
+    from pg_diag_mcp.web.guard import is_loopback
+
+    token: str | None = None
+    if not is_loopback(args.host):
+        if not args.insecure_network:
+            sys.exit(f"[web] refusing to bind {args.host}: the console would be reachable from other "
+                     "machines. Use the default 127.0.0.1, or add --insecure-network to require an "
+                     "access token instead.")
+        token = secrets.token_urlsafe(24)
 
     from pg_diag_mcp.bench.matrix import load_env_file
     from pg_diag_mcp.bench.model_registry import DEFAULT_REGISTRY, get_model
@@ -54,11 +73,15 @@ def main(argv: list[str] | None = None) -> None:
     from pg_diag_mcp.web.app import WebConfig, create_app
 
     app = create_app(WebConfig(dsn=dsn, spec=get_model(args.model, args.registry or DEFAULT_REGISTRY), benchmark_dirs=results,
-                               runs_dir=runs_dir, max_steps=args.max_steps))
-    if args.host not in {"127.0.0.1", "localhost", "::1"}:
-        print("[web] warning: the console has no authentication; do not expose it beyond this machine")
+                               runs_dir=runs_dir, max_steps=args.max_steps,
+                               bind_host=args.host, token=token))
     print(f"[web] database: {'configured' if dsn else 'none (replay only)'} · model: {args.model}")
-    print(f"[web] open http://{args.host}:{args.port}")
+    shown = f"[{args.host}]" if ":" in args.host else args.host
+    if token:
+        print("[web] warning: reachable from other machines; anyone with this URL can use your API key")
+        print(f"[web] open http://{shown}:{args.port}/?token={token}")
+    else:
+        print(f"[web] open http://{shown}:{args.port}")
 
     import uvicorn
 

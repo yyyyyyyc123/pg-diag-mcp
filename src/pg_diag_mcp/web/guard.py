@@ -1,0 +1,137 @@
+"""Request guard of the web console: what keeps other web pages and other machines out of it.
+
+The console has no user accounts. It runs on the user's own machine, with their model API key and
+database role, so any request that reaches it acts as the user. Three things are checked:
+
+* Host header. A page on another site can make the browser talk to 127.0.0.1 by pointing its own
+  domain name at it (DNS rebinding); the browser then sends that domain as Host. Only loopback
+  names (with or without a port) and the address the console was started on are accepted.
+* Origin of state-changing requests. A form or fetch() from another site can POST to the console
+  (text/plain needs no CORS preflight). Every non-GET/HEAD/OPTIONS request that carries an Origin,
+  or a Sec-Fetch-Site other than same-origin/none, must come from the console's own origin.
+  Requests without either header come from non-browser clients, which a web page cannot forge.
+* Access token, when one is set (the console was started on a non-loopback address with
+  --insecure-network). It is accepted from the `token` query parameter, which also stores it in an
+  HttpOnly SameSite=Strict cookie for the page's own later requests, from that cookie, or from an
+  `Authorization: Bearer` header. With a token, any Host is accepted: the token is the boundary.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+from collections.abc import Awaitable, Callable, MutableMapping
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+Scope = MutableMapping[str, Any]
+Message = MutableMapping[str, Any]
+Receive = Callable[[], Awaitable[Message]]
+Send = Callable[[Message], Awaitable[None]]
+ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
+
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+TOKEN_COOKIE = "pgdiag_token"
+
+
+def is_loopback(host: str) -> bool:
+    return split_host(host)[0] in LOOPBACK_HOSTS
+
+
+def split_host(value: str) -> tuple[str, str | None]:
+    """'Host'-header form -> (lower-case hostname without brackets, port or None)."""
+    value = value.strip().lower()
+    if value.startswith("["):  # [::1] or [::1]:8765
+        end = value.find("]")
+        if end == -1:
+            return value, None
+        rest = value[end + 1:]
+        return value[1:end], (rest[1:] if rest.startswith(":") else None)
+    if value.count(":") == 1:  # name:port
+        name, port = value.split(":", 1)
+        return name, port
+    return value, None  # bare name, or a bare IPv6 address (bind address, not a Host header)
+
+
+class RequestGuard:
+    def __init__(self, app: ASGIApp, *, bind_host: str = "127.0.0.1", token: str | None = None) -> None:
+        self.app = app
+        self.token = token or None
+        bound = split_host(bind_host)[0]
+        self.allowed_hosts = set(LOOPBACK_HOSTS)
+        if bound not in {"0.0.0.0", "::", ""}:
+            self.allowed_hosts.add(bound)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        host = headers.get("host", "")
+
+        if self.token is None and split_host(host)[0] not in self.allowed_hosts:
+            await _deny(send, 421, "不接受的 Host：控制台只通过本机地址访问")
+            return
+
+        if scope["method"] not in SAFE_METHODS and not self._same_origin(headers, host):
+            await _deny(send, 403, "跨站请求被拒绝")
+            return
+
+        set_cookie = False
+        if self.token is not None:
+            query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+            from_query = (query.get("token") or [""])[0]
+            presented = from_query or _cookie(headers.get("cookie", ""), TOKEN_COOKIE) or _bearer(headers)
+            if not presented or not hmac.compare_digest(presented.encode(), self.token.encode()):
+                await _deny(send, 401, "需要访问令牌：使用启动时打印的完整链接打开控制台")
+                return
+            set_cookie = bool(from_query)
+
+        if not set_cookie:
+            await self.app(scope, receive, send)
+            return
+
+        cookie = f"{TOKEN_COOKIE}={self.token}; Path=/; HttpOnly; SameSite=Strict"
+
+        async def send_with_cookie(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                message = dict(message)
+                message["headers"] = [*message.get("headers", []), (b"set-cookie", cookie.encode("latin-1"))]
+            await send(message)
+
+        await self.app(scope, receive, send_with_cookie)
+
+    @staticmethod
+    def _same_origin(headers: dict[str, str], host: str) -> bool:
+        site = headers.get("sec-fetch-site")
+        if site is not None and site not in {"same-origin", "none"}:
+            return False
+        origin = headers.get("origin")
+        if origin is None:
+            return True  # not sent by a browser for this request
+        if origin == "null":
+            return False
+        parts = urlsplit(origin)
+        return parts.netloc.lower() == host.strip().lower() and parts.scheme in {"http", "https"}
+
+
+def _cookie(header: str, name: str) -> str:
+    for part in header.split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == name:
+            return value
+    return ""
+
+
+def _bearer(headers: dict[str, str]) -> str:
+    auth = headers.get("authorization", "")
+    return auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+
+
+async def _deny(send: Send, status: int, error: str) -> None:
+    body = json.dumps({"ok": False, "error": error}, ensure_ascii=False).encode()
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"application/json; charset=utf-8"),
+                            (b"content-length", str(len(body)).encode())]})
+    await send({"type": "http.response.body", "body": body})

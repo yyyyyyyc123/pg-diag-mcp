@@ -85,7 +85,7 @@ uv run pg-diag-ui --dsn "postgresql://mcp_readonly:…@host:5432/yourdb"
 
 **换模型**：`--model` 取 [`model_registry.toml`](src/pg_diag_mcp/bench/model_registry.toml) 里的名字，例如 `deepseek-flash-think`（默认）、`deepseek-v4-pro-think`、`claude-sonnet-5-5`、`claude-opus-5-5`、`claude-haiku-5-5`。密钥读对应的环境变量（`DEEPSEEK_API_KEY`、`ANTHROPIC_API_KEY`）。要用其他厂商的模型，复制一份注册表，按 [LiteLLM 的模型 id](https://docs.litellm.ai/docs/providers) 加一条，再用 `--registry my_models.toml --model my-model` 启动。
 
-其他参数：`--port`、`--max-steps`、`--runs-dir`、`--results-dir`、`--env-file`（见 `uv run pg-diag-ui --help`）。诊断台只监听 `127.0.0.1`，没有登录认证，是本地工具，不要暴露到公网。`python -m pg_diag_mcp.web.export_demo -o demo.html` 可以导出一个嵌入了录制轨迹的独立页面，用来托管静态演示。
+其他参数：`--port`、`--max-steps`、`--runs-dir`、`--results-dir`、`--env-file`（见 `uv run pg-diag-ui --help`）。诊断台是本地工具，没有用户账户：它只监听 `127.0.0.1`，只接受发往本机名称的请求（防 DNS rebinding），并拒绝跨站 `POST` 和非 JSON 的诊断请求（防其他网页发起的 CSRF）。要监听其他地址必须加 `--insecure-network`，此时需要启动时打印在链接里的随机访问令牌；拿到这个链接的人都能消耗你的 API 额度。`python -m pg_diag_mcp.web.export_demo -o demo.html` 可以导出一个嵌入了录制轨迹的独立页面，用来托管静态演示。
 
 ## 基准测试结论（M3，预注册）
 

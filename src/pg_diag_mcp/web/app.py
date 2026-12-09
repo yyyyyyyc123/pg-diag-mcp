@@ -15,6 +15,7 @@ from typing import Any
 from sse_starlette import EventSourceResponse
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
@@ -23,6 +24,7 @@ from pg_diag_mcp.bench.agent_runner import DEFAULT_MAX_STEPS
 from pg_diag_mcp.bench.model_registry import ModelSpec
 from pg_diag_mcp.config import ServerConfig
 from pg_diag_mcp.server import DiagnosticService
+from pg_diag_mcp.web.guard import RequestGuard
 from pg_diag_mcp.web.live import Run, new_run, run_live
 from pg_diag_mcp.web.trajectory import TrajectoryIndex
 
@@ -39,6 +41,10 @@ class WebConfig:
     runs_dir: Path | None = None
     max_steps: int = DEFAULT_MAX_STEPS
     max_concurrent_runs: int = 2
+    # Address the server is bound to (its name is accepted as Host), and the access token required
+    # on every request when the console is reachable from other machines (see guard.py).
+    bind_host: str = "127.0.0.1"
+    token: str | None = None
 
 
 INSTALL_HINT = 'uv sync --extra web（或在仓库目录里 pip install -e ".[web]"）'
@@ -145,6 +151,11 @@ class Console:
         return JSONResponse(res)
 
     async def start_run(self, request: Request) -> Response:
+        # JSON only: a cross-site form or a "simple" fetch can send text/plain without a CORS
+        # preflight, application/json cannot (the guard checks the Origin as well).
+        ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            return JSONResponse({"ok": False, "error": "请求体必须是 application/json"}, status_code=415)
         if not self.cfg.dsn:
             return JSONResponse({"ok": False, "error": "未配置数据库（--dsn），只能回放"}, status_code=400)
         if not _litellm_installed():
@@ -232,6 +243,7 @@ def create_app(cfg: WebConfig) -> Starlette:
         yield
         console.close()
 
-    app = Starlette(routes=routes, lifespan=lifespan)
+    guard = Middleware(RequestGuard, bind_host=cfg.bind_host, token=cfg.token)
+    app = Starlette(routes=routes, lifespan=lifespan, middleware=[guard])
     app.state.console = console
     return app
