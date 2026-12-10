@@ -6,14 +6,19 @@ database role, so any request that reaches it acts as the user. Three things are
 * Host header. A page on another site can make the browser talk to 127.0.0.1 by pointing its own
   domain name at it (DNS rebinding); the browser then sends that domain as Host. Only loopback
   names (with or without a port) and the address the console was started on are accepted.
-* Origin of state-changing requests. A form or fetch() from another site can POST to the console
-  (text/plain needs no CORS preflight). Every non-GET/HEAD/OPTIONS request that carries an Origin,
-  or a Sec-Fetch-Site other than same-origin/none, must come from the console's own origin.
-  Requests without either header come from non-browser clients, which a web page cannot forge.
+* Origin of API requests. A form or fetch() from another site can POST to the console (text/plain
+  needs no CORS preflight), and an <img> or no-cors fetch can GET an endpoint whose handler queries
+  the database even though the page cannot read the answer. Every request to /api/* and every
+  non-GET/HEAD/OPTIONS request that carries an Origin, or a Sec-Fetch-Site other than
+  same-origin/none, must come from the console's own origin. Requests without either header come
+  from non-browser clients, which a web page cannot forge. Opening the page itself from a link on
+  another site stays possible: it has no side effects.
 * Access token, when one is set (the console was started on a non-loopback address with
-  --insecure-network). It is accepted from the `token` query parameter, which also stores it in an
-  HttpOnly SameSite=Strict cookie for the page's own later requests, from that cookie, or from an
-  `Authorization: Bearer` header. With a token, any Host is accepted: the token is the boundary.
+  --insecure-network). It is accepted from the `token` query parameter, which is exchanged for an
+  HttpOnly SameSite=Strict cookie and a redirect to the same URL without it (so it does not stay in
+  the address bar, history or Referer), from that cookie, or from an `Authorization: Bearer`
+  header. With a token, any Host is accepted: the token is the boundary. The console speaks plain
+  HTTP: on a network you do not trust, put it behind a TLS proxy.
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ import hmac
 import json
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -74,33 +79,30 @@ class RequestGuard:
             await _deny(send, 421, "不接受的 Host：控制台只通过本机地址访问")
             return
 
-        if scope["method"] not in SAFE_METHODS and not self._same_origin(headers, host):
+        checked = scope["method"] not in SAFE_METHODS or scope.get("path", "").startswith("/api/")
+        if checked and not self._same_origin(headers, host):
             await _deny(send, 403, "跨站请求被拒绝")
             return
 
-        set_cookie = False
         if self.token is not None:
-            query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
-            from_query = (query.get("token") or [""])[0]
+            pairs = parse_qsl(scope.get("query_string", b"").decode("latin-1"), keep_blank_values=True)
+            from_query = next((v for k, v in pairs if k == "token"), "")
             presented = from_query or _cookie(headers.get("cookie", ""), TOKEN_COOKIE) or _bearer(headers)
             if not presented or not hmac.compare_digest(presented.encode(), self.token.encode()):
                 await _deny(send, 401, "需要访问令牌：使用启动时打印的完整链接打开控制台")
                 return
-            set_cookie = bool(from_query)
+            if from_query:
+                # Trade the URL token for the cookie, then drop it from the URL.
+                rest = urlencode([(k, v) for k, v in pairs if k != "token"])
+                location = scope.get("path", "/") + (f"?{rest}" if rest else "")
+                cookie = f"{TOKEN_COOKIE}={self.token}; Path=/; HttpOnly; SameSite=Strict"
+                await send({"type": "http.response.start", "status": 303, "headers": [
+                    (b"location", location.encode("latin-1")), (b"set-cookie", cookie.encode("latin-1")),
+                    (b"cache-control", b"no-store"), (b"content-length", b"0")]})
+                await send({"type": "http.response.body", "body": b""})
+                return
 
-        if not set_cookie:
-            await self.app(scope, receive, send)
-            return
-
-        cookie = f"{TOKEN_COOKIE}={self.token}; Path=/; HttpOnly; SameSite=Strict"
-
-        async def send_with_cookie(message: Message) -> None:
-            if message["type"] == "http.response.start":
-                message = dict(message)
-                message["headers"] = [*message.get("headers", []), (b"set-cookie", cookie.encode("latin-1"))]
-            await send(message)
-
-        await self.app(scope, receive, send_with_cookie)
+        await self.app(scope, receive, send)
 
     @staticmethod
     def _same_origin(headers: dict[str, str], host: str) -> bool:

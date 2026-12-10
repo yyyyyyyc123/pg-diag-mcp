@@ -466,10 +466,11 @@ def test_token_is_required_when_set_and_kept_in_a_cookie() -> None:
         assert client.get("/api/info", headers=lan).status_code == 401
         assert client.get("/?token=wrong", headers=lan).status_code == 401
         assert client.get("/api/info", headers={**lan, "authorization": "Bearer wrong"}).status_code == 401
-        first = client.get("/?token=s3cret-token", headers=lan)
-        assert first.status_code == 200
+        first = client.get("/?token=s3cret-token&x=1", headers=lan, follow_redirects=False)
+        assert first.status_code == 303 and first.headers["location"] == "/?x=1"  # token leaves the URL
         cookie = first.headers["set-cookie"]
         assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
+        assert client.get("/", headers=lan).status_code == 200
         # The page's own later requests carry the cookie, not the query parameter.
         assert client.get("/api/info", headers=lan).status_code == 200
         client.cookies.clear()
@@ -491,3 +492,22 @@ def test_page_sends_json_to_start_runs() -> None:
 
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     assert "api('/api/runs',{method:'POST',headers:{'Content-Type':'application/json'}" in html
+
+
+@pytest.mark.parametrize("path", ["/api/info", "/api/slow-queries", "/api/trajectories"])
+def test_cross_site_get_cannot_reach_the_api(path: str) -> None:
+    """An <img> or no-cors fetch from another site must not make the console query the database."""
+    app = create_app(WebConfig(dsn=None, spec=SPEC))
+    with _client(app) as client:
+        for headers in ({"sec-fetch-site": "cross-site"}, {"sec-fetch-site": "same-site"},
+                        {"origin": "https://evil.example"}):
+            assert client.get(path, headers=headers).status_code == 403, headers
+        assert client.get(path, headers={"sec-fetch-site": "same-origin"}).status_code != 403
+        assert client.get(path).status_code != 403  # curl and other non-browser clients
+
+
+def test_page_itself_can_still_be_opened_from_a_link() -> None:
+    app = create_app(WebConfig(dsn=None, spec=SPEC))
+    with _client(app) as client:
+        r = client.get("/", headers={"sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate"})
+        assert r.status_code == 200
