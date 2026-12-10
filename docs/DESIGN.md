@@ -1,7 +1,9 @@
 # `pg-diag-mcp` Architecture & Experimental Design (`DESIGN.md`)
 
 > **Status**: M0 + M1 Frozen Interface Specification & M2–M3 Benchmark Protocol  
-> **Core Thesis**: In vertical engineering workflows (PostgreSQL slow-query diagnosis), agent-ergonomic tool design—coarse semantic aggregation, context budgeting, deterministic what-if sandboxes, and actionable error recovery—materially increases pass@1 and enables smaller/cheaper models to match or outperform frontier models given only raw SQL access.
+> **Hypothesis tested (M3)**: In vertical engineering workflows (PostgreSQL slow-query diagnosis), agent-ergonomic tool design—coarse semantic aggregation, context budgeting, deterministic what-if sandboxes, and actionable error recovery—materially increases pass@1 and enables smaller/cheaper models to match or outperform frontier models given only raw SQL access.
+>
+> **Result (pre-registered M3, 360 blind trials)**: not supported. H1 (7-tool profile A > raw `execute_sql`, profile E) held for no model: both `deepseek-flash` configurations scored higher on E, `deepseek-v4-pro` 80.0% vs 76.7% (not significant); the tools reduced steps and cost. See `README.md` (Benchmark Findings) and `results/m3-blind/`.
 
 ---
 

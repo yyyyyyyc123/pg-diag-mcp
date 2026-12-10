@@ -10,6 +10,13 @@ English | [简体中文](README.zh-CN.md)
 
 > Can a fast, inexpensive model armed with well-designed coarse-grained diagnostic tools outperform a frontier model given only raw `execute_sql`?
 
+**Status: a research prototype and a pre-registered benchmark, not a production DBA tool.** The
+answer on this benchmark was *no*: the tools did not significantly raise pass@1 over raw SQL for any model (for
+the two cheaper configurations raw SQL scored higher); they
+cut steps and cost ([findings](#benchmark-findings-m3-pre-registered)). The server is usable on a
+development database, and the benchmark, its audit trail and the negative result are the main
+contribution.
+
 Full architecture, M0–M3 experimental design, safety invariants, and statistical methodology are documented in [`docs/DESIGN.md`](docs/DESIGN.md).
 
 ## Highlights
@@ -121,9 +128,15 @@ and pass `--registry my_models.toml --model my-model`.
 Other options: `--port`, `--max-steps`, `--runs-dir`, `--results-dir`, `--env-file`
 (`uv run pg-diag-ui --help`). The console is a local tool with no user accounts: it binds to
 `127.0.0.1`, answers only requests addressed to a loopback name (against DNS rebinding), and
-refuses cross-site `POST`s and non-JSON run requests (against CSRF from other web pages).
-Binding any other address needs `--insecure-network`, which then requires a random access token
-printed in the start-up URL; anyone holding that URL can spend your API key. `python -m pg_diag_mcp.web.export_demo -o demo.html`
+refuses cross-site API requests — any method — and non-JSON run requests (against CSRF from
+other web pages). Binding any other address needs `--insecure-network`, which then requires a
+random access token printed in the start-up URL (exchanged for a cookie and removed from the URL
+on first use); anyone holding that URL can spend your API key, and the console speaks plain HTTP,
+so use a TLS proxy on a network you do not trust. Other processes of your own user on this machine
+are not kept out. Like any LLM agent over a database, live diagnosis sends query text, plans,
+statistics and (profile E) result rows to the model provider, and text stored in the database
+reaches the model as tool output: use it on databases whose contents you may share with the
+provider. `python -m pg_diag_mcp.web.export_demo -o demo.html`
 writes a self-contained page with recorded runs embedded, for hosting a static demo.
 
 ## Benchmark Scenarios (M2)
@@ -143,7 +156,7 @@ Scenarios live in `scenarios/<dev|blind>/<id>/scenario.toml`; the format, setup 
 ## Benchmark Findings (M3, pre-registered)
 
 > **Short answer to the headline question: not on this benchmark.** Giving DeepSeek models the
-> 7-tool profile A instead of a single `execute_sql` tool (profile E) did **not** raise pass@1 for
+> 7-tool profile A instead of a single `execute_sql` tool (profile E) did **not** significantly raise pass@1 for
 > any model, and for both `deepseek-flash` configurations the raw-SQL baseline scored higher
 > (not significant). What the tools did buy is **efficiency**: the same pass rate in far fewer steps
 > and tokens. Design, hypotheses and analysis were locked before the run
@@ -185,6 +198,12 @@ sign-flip p):
 With 10 scenarios the design detects only differences of roughly 30 points or more (simulated
 before the run), so "not significant" is not "no difference" — but the direction for the flash
 models is the opposite of H1.
+
+Counting only passes whose `root_cause` is also right (exploratory) gives the same picture:
+A vs E is 14 vs 22 of 30 for flash without thinking, 21 vs 27 with thinking, 24 vs 23 for v4-pro.
+The largest ablation effect is the output budget for the non-thinking model: removing it (C) gave
+73.3% against A's 53.3% (CI −43.3 to −3.3; Holm-adjusted p ≥ 0.75, so not significant), a hint
+that truncation can cost a weaker model accuracy.
 
 ![Cost and effort against pass@1](docs/assets/m3-cost-efficiency.svg)
 
@@ -289,7 +308,10 @@ other cell is unchanged. The fix-type rule therefore decided 8 trials, all in bl
 of them were E trials: it made raw SQL look worse, not better, so it does not explain the
 headline result (dropping it widens the gap against H1).
 
-**Limitations.** One provider family, 10 scenarios, K = 3; the tools were tuned on dev-set
+**Limitations.** One provider family, 10 scenarios, K = 3; the blind scenarios were written by
+the tools' author (after the freeze) and there is no independent replication yet; each scenario
+is one injected fault on a synthetic 2.26M-row database with the slow query at the top of
+`pg_stat_statements`, without concurrent load, locks, replication or connection pooling; the tools were tuned on dev-set
 dry runs of `deepseek-chat` (now served as `deepseek-flash` without thinking), which should have
 favoured profile A, not E. A provider outage during the run exhausted the re-runs of 149 trials;
 they were re-run with `--max-retries 4`, a disclosed deviation

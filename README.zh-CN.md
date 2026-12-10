@@ -10,6 +10,8 @@
 
 > 核心问题：一个又快又便宜的模型，配上精心设计的粗粒度诊断工具，能否胜过只拿到原始 `execute_sql` 的旗舰模型？
 
+**定位：研究原型 + 预注册基准，不是生产级 DBA 工具。** 在本基准上答案是“不能”：工具没有让任何模型的 pass@1 显著高于原始 SQL（两种较便宜的配置反而是原始 SQL 更高），换来的是更少的步数和成本（见下文“基准结论”）。Server 可以在开发库上使用；主要贡献是这套基准、它的审计记录和这个负结果。
+
 完整的架构、M0–M3 实验设计、安全约束与统计方法见 [`docs/DESIGN.md`](docs/DESIGN.md)（英文）。本文是英文 README 的精简中文版；数字与结论以英文版和 [`results/m3-blind/`](results/m3-blind/) 中的原始数据为准。
 
 ## 主要特性
@@ -85,11 +87,11 @@ uv run pg-diag-ui --dsn "postgresql://mcp_readonly:…@host:5432/yourdb"
 
 **换模型**：`--model` 取 [`model_registry.toml`](src/pg_diag_mcp/bench/model_registry.toml) 里的名字，例如 `deepseek-flash-think`（默认）、`deepseek-v4-pro-think`、`claude-sonnet-5-5`、`claude-opus-5-5`、`claude-haiku-5-5`。密钥读对应的环境变量（`DEEPSEEK_API_KEY`、`ANTHROPIC_API_KEY`）。要用其他厂商的模型，复制一份注册表，按 [LiteLLM 的模型 id](https://docs.litellm.ai/docs/providers) 加一条，再用 `--registry my_models.toml --model my-model` 启动。
 
-其他参数：`--port`、`--max-steps`、`--runs-dir`、`--results-dir`、`--env-file`（见 `uv run pg-diag-ui --help`）。诊断台是本地工具，没有用户账户：它只监听 `127.0.0.1`，只接受发往本机名称的请求（防 DNS rebinding），并拒绝跨站 `POST` 和非 JSON 的诊断请求（防其他网页发起的 CSRF）。要监听其他地址必须加 `--insecure-network`，此时需要启动时打印在链接里的随机访问令牌；拿到这个链接的人都能消耗你的 API 额度。`python -m pg_diag_mcp.web.export_demo -o demo.html` 可以导出一个嵌入了录制轨迹的独立页面，用来托管静态演示。
+其他参数：`--port`、`--max-steps`、`--runs-dir`、`--results-dir`、`--env-file`（见 `uv run pg-diag-ui --help`）。诊断台是本地工具，没有用户账户：它只监听 `127.0.0.1`，只接受发往本机名称的请求（防 DNS rebinding），并拒绝任何方法的跨站 API 请求和非 JSON 的诊断请求（防其他网页发起的 CSRF）。要监听其他地址必须加 `--insecure-network`，此时需要启动时打印在链接里的随机访问令牌（首次使用时换成 Cookie 并从地址中去掉）；拿到这个链接的人都能消耗你的 API 额度，而且诊断台走明文 HTTP，在不可信网络上请放到 TLS 反向代理后面。它不防同一台机器上你自己用户的其他进程。和任何连数据库的 LLM Agent 一样，实时诊断会把查询文本、执行计划、统计信息以及（E 档的）结果行发给模型服务商，库里存的文本也会作为工具输出到达模型：只在内容可以与服务商共享的数据库上使用。`python -m pg_diag_mcp.web.export_demo -o demo.html` 可以导出一个嵌入了录制轨迹的独立页面，用来托管静态演示。
 
 ## 基准测试结论（M3，预注册）
 
-> **对核心问题的简短回答：在本基准上，没有。** 把 DeepSeek 模型的工具从单个 `execute_sql`（E 档）换成 7 工具的 A 档，**没有**提高任何模型的 pass@1；两种 `deepseek-flash` 配置反而是原始 SQL 基线得分更高（差异不显著）。工具带来的是**效率**：同样的通过率，步数和 token 少得多。实验设计、假设与分析方法在开跑前已锁定（[`docs/PREREGISTRATION.md`](docs/PREREGISTRATION.md)，标签 `prereg-v1`）；全部 360 次试验、轨迹与偏离记录见 [`results/m3-blind/`](results/m3-blind/)。
+> **对核心问题的简短回答：在本基准上，没有。** 把 DeepSeek 模型的工具从单个 `execute_sql`（E 档）换成 7 工具的 A 档，**没有**显著提高任何模型的 pass@1（v4-pro 为 80.0% 对 76.7%，不显著）；两种 `deepseek-flash` 配置反而是原始 SQL 基线得分更高（差异不显著）。工具带来的是**效率**：同样的通过率，步数和 token 少得多。实验设计、假设与分析方法在开跑前已锁定（[`docs/PREREGISTRATION.md`](docs/PREREGISTRATION.md)，标签 `prereg-v1`）；全部 360 次试验、轨迹与偏离记录见 [`results/m3-blind/`](results/m3-blind/)。
 
 **设置。** 10 道在工具冻结（标签 `m1-freeze`）之后才编写的盲测场景 × 每个配置 3 次。`deepseek-flash`（不思考 / 思考）跑全部 5 个档位，`deepseek-v4-pro`（思考）只跑 A 和 E：共 360 次试验，每次最多 25 步，DeepSeek 官方 API，按标准价计 **$9.40**（实际错峰扣费 $4.70）。提交的修复在新克隆库上执行后达到场景的降幅阈值、且修复类型被允许，才算通过。提交的 `root_cause` 会被记录，但不决定通过与否（有 20 场通过的试验根因判断错误）。允许的修复类型**不会**告诉模型：10 道题中 6 道接受任何修复类型，4 道有限制（blind_005、blind_010 不接受改写；blind_007 只接受改写；blind_009 只接受配置），共有 46 份提交因修复类型不符而未经执行就判为失败——见 blind_009 下的探索性重新评分。
 
@@ -114,6 +116,8 @@ uv run pg-diag-ui --dsn "postgresql://mcp_readonly:…@host:5432/yourdb"
 | H3–H5 消融（6 项） | 最大：不思考 A − C −20.0 [−43.3, −3.3] | ≥ 0.75 | 均不显著 |
 
 只有 10 道题时，本设计只能检出约 30 个百分点以上的差异（开跑前已模拟），所以“不显著”不等于“没有差别”；但 flash 模型的方向与 H1 相反。
+
+只统计“通过且根因也判断正确”的试验（探索性），结论不变：flash 不思考 A 对 E 为 14 对 22（共 30 场），思考 21 对 27，v4-pro 24 对 23。消融中效应最大的是不思考模型的输出预算：去掉预算（C 档）得 73.3%，A 档 53.3%（置信区间 −43.3 到 −3.3；Holm 校正后 p ≥ 0.75，不显著），提示截断可能让较弱的模型丢掉准确率。
 
 ![成本、步数与 pass@1](docs/assets/m3-cost-efficiency.svg)
 
@@ -162,7 +166,7 @@ uv run pg-diag-ui --dsn "postgresql://mcp_readonly:…@host:5432/yourdb"
 
 **不看修复类型的探索性重新评分（非预注册）。** 把 M3 中因修复类型被判失败的 46 份提交，在允许任何修复类型的条件下于新克隆库上实际执行并测量（[`scripts/regrade_any_fix_type.py`](scripts/regrade_any_fix_type.py)，[`sensitivity-any-fix-type.json`](results/m3-blind/sensitivity-any-fix-type.json)）。blind_009：28 个索引只降低 7%（仍失败），但 **8 个改写降低了 90–95%，可以通过**——其中 7 个来自 E 档（flash 不思考 2、flash 思考 3、v4-pro 2），1 个来自 flash 思考 C 档。blind_007：9 个索引让查询变差 147%；blind_005：那一个改写毫无效果。按这条规则，pass@1 将变为 flash 不思考 E 83.3%、flash 思考 C 83.3% 和 E 100%、v4-pro E 83.3%，其余格子不变。因此修复类型规则决定了 8 场试验的结果，全部在 blind_009，其中 7 场是 E 档：它让原始 SQL 显得更差而不是更好，解释不了主结论（去掉它，与 H1 的差距反而更大）。
 
-**局限。** 只涉及一个模型厂商、10 道题、每配置 3 次；工具是在开发集上用 `deepseek-chat`（现由不思考的 `deepseek-flash` 提供服务）调出来的，本应偏向 A 档而不是 E 档。运行期间的一次服务商中断耗尽了 149 场试验的重跑次数，这些试验用 `--max-retries 4` 重跑，这是已披露的偏离（[`results/m3-blind/DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md)）。工具代码冻结在 `m1-freeze`，上面的设计启示针对未来的工具版本，没有用于本次结果。盲测之后，`main` 上的 SQL 安全层做了安全修复（函数黑名单更严格、拒绝 `SELECT ... INTO`）；已发布结果用的是 `m1-freeze` 的代码，把 M3 中 Agent 发出的全部 SQL 用新安全层重放，没有改变任何计分调用（[`DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md#after-the-run-security-fixes-to-the-tool-code-2026-12-09)）。
+**局限。** 只涉及一个模型厂商、10 道题、每配置 3 次；盲测题由工具作者本人（在冻结之后）编写，尚无独立复现；每道题都是在 226 万行的合成数据库上注入的单一故障，慢查询排在 `pg_stat_statements` 首位，没有并发负载、锁、复制或连接池；工具是在开发集上用 `deepseek-chat`（现由不思考的 `deepseek-flash` 提供服务）调出来的，本应偏向 A 档而不是 E 档。运行期间的一次服务商中断耗尽了 149 场试验的重跑次数，这些试验用 `--max-retries 4` 重跑，这是已披露的偏离（[`results/m3-blind/DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md)）。工具代码冻结在 `m1-freeze`，上面的设计启示针对未来的工具版本，没有用于本次结果。盲测之后，`main` 上的 SQL 安全层做了安全修复（函数黑名单更严格、拒绝 `SELECT ... INTO`）；已发布结果用的是 `m1-freeze` 的代码，把 M3 中 Agent 发出的全部 SQL 用新安全层重放，没有改变任何计分调用（[`DEVIATIONS.md`](results/m3-blind/DEVIATIONS.md#after-the-run-security-fixes-to-the-tool-code-2026-12-09)）。
 
 ## 复现
 
