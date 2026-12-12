@@ -92,7 +92,10 @@ def build(index: TrajectoryIndex, chosen: list) -> str:
     payload = {"items": [t.public() for t in chosen],
                "events": {t.id: index.events(t.id) for t in chosen}}
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
-    data = data.replace("</", "<\\/")  # never close the script element early
+    # Never close the script element early, and never open an HTML comment in it ("<!--" puts
+    # the parser in the "script data escaped" state, where a later "<script" changes how it ends).
+    # Both stay valid JSON: "\/" is a JSON escape, and "<" becomes "\u003c" ("\!" would not be).
+    data = data.replace("</", "<\\/").replace("<!--", "\\u003c!--")
     page = STATIC.read_text(encoding="utf-8")
     if MARK not in page:
         raise SystemExit("demo marker not found in static/index.html")

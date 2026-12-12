@@ -18,14 +18,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v6
+      # setup-uv publishes no major tags since v8 (immutable releases): pin the full version.
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
 
       # Node runs the page-logic tests in tests/test_web_hardening.py (skipped without it).
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
 

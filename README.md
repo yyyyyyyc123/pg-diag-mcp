@@ -125,8 +125,10 @@ The key comes from the matching variable (`DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY
 provider, copy the registry, add an entry with any [LiteLLM model id](https://docs.litellm.ai/docs/providers),
 and pass `--registry my_models.toml --model my-model`.
 
-Other options: `--port`, `--max-steps`, `--runs-dir`, `--results-dir`, `--env-file`
-(`uv run pg-diag-ui --help`). The console is a local tool with no user accounts: it binds to
+Each live diagnosis stops once its model cost reaches `--max-cost-usd` (default 0.50 USD at the
+registry's standard price; `0` disables the limit). A run that fails or is cancelled midway is
+still saved for replay. Other options: `--port`, `--max-steps`, `--runs-dir`, `--results-dir`,
+`--env-file` (`uv run pg-diag-ui --help`). The console is a local tool with no user accounts: it binds to
 `127.0.0.1`, answers only requests addressed to a loopback name (against DNS rebinding), and
 refuses cross-site API requests — any method — and non-JSON run requests (against CSRF from
 other web pages). Binding any other address needs `--insecure-network`, which then requires a

@@ -314,6 +314,7 @@ const TOOL={db_overview:'数据库概览',find_slow_queries:'查找慢查询',ge
   get_server_and_settings:'服务器版本与参数',get_database_metrics:'数据库整体指标',list_tables_health:'大表健康度',parse_query_targets:'解析查询涉及的表',get_table_schema:'表结构',get_table_indexes:'表的索引',get_table_size_and_health:'表大小与健康度',get_table_column_stats:'列统计信息',check_query_equivalence:'改写结果等价校验',compare_query_plans:'改写前后计划对比'};
 const RC={missing_or_suboptimal_index:'缺失或不合适的索引',non_sargable_predicate:'谓词无法使用索引',stale_or_missing_statistics:'统计信息过期或缺失',table_or_index_bloat:'表或索引膨胀',suboptimal_join_or_subquery:'连接或子查询低效',sort_or_memory_spill:'排序或哈希溢出到磁盘',configuration_bottleneck:'配置瓶颈',other:'其他'};
 const FIX={index:'创建索引',rewrite:'改写 SQL',analyze:'刷新统计信息',vacuum:'VACUUM 清理',config:'调整参数',none:'无需修复'};
+const STOP={submitted:'已提交',cancelled:'已取消',error:'出错',cost_limit:'达到费用上限',max_steps:'达到步数上限'};
 const TAGT={ok:'成功',hot:'发现问题',bad:'不等价',warn:'有提醒',err:'工具纠错',fin:'结论',run:'执行中'};
 const VCLS={ok:'v-ok',hot:'v-hot',bad:'v-bad',warn:'v-warn',err:'v-warn',fin:'v-fin',run:'run'};
 const TCLS={ok:'t-ok',hot:'t-hot',bad:'t-bad',warn:'t-warn',err:'t-warn',fin:'t-fin',run:'t-run'};
@@ -555,7 +556,7 @@ function renderSteps(){
   $('#thinking').innerHTML=D.thinking?'<div class="thinking"><span class="spin"></span>模型正在思考下一步…</div>'
     :D.done&&D.done.error?`<div class="err" style="margin-top:10px">诊断中断：${esc(D.done.error)}</div>`
     :D.done&&D.done.stop_reason==='cancelled'?'<div class="thinking">诊断已取消</div>'
-    :D.done&&!D.submit?`<div class="err" style="margin-top:10px">模型没有提交结论（${esc(D.done.stop_reason)}）</div>`:'';
+    :D.done&&!D.submit?`<div class="err" style="margin-top:10px">模型没有提交结论（${esc(STOP[D.done.stop_reason]||D.done.stop_reason)}）</div>`:'';
   const total=S.events.length;
   $('#bar').style.width=(total?S.shown/total*100:0)+'%';
   $('#prog').classList.toggle('live',!!live);
@@ -613,7 +614,7 @@ function renderList(){
   const scen=[...new Set(bench.map(t=>t.scenario).filter(Boolean))].sort();
   const f=bench.filter(t=>(!S.filter.scenario||t.scenario===S.filter.scenario)&&(S.filter.status==='all'||t.status===S.filter.status));
   const shown=f.slice(0,60);
-  const row=t=>`<button class="q${S.traj===t.id?' on':''}" data-t="${esc(t.id)}"><span class="qn">${esc(t.source==='web'?(t.sql||'实时诊断（自动找最慢查询）').slice(0,70):t.scenario)}</span><span class="qm">${esc(t.model||'')} · ${fmt(t.steps)} 轮 · ${fmt(t.tool_calls)} 次调用${num(t.cost_usd)?' · '+usd(t.cost_usd):''}</span><span class="qm">${t.status==='pass'?'<span class="ok">通过</span>':t.status?`<span class="${t.status==='submitted'?'':'bad'}">${esc(t.status==='submitted'?'已提交':t.status)}</span>`:''}${num(t.reduction_pct)?` · 读取块数 ${dpct(t.reduction_pct)}`:''}${t.started_utc&&t.source==='web'?' · '+esc(localTime(t.started_utc)):''}</span></button>`;
+  const row=t=>`<button class="q${S.traj===t.id?' on':''}" data-t="${esc(t.id)}"><span class="qn">${esc(t.source==='web'?(t.sql||'实时诊断（自动找最慢查询）').slice(0,70):t.scenario)}</span><span class="qm">${esc(t.model||'')} · ${fmt(t.steps)} 轮 · ${fmt(t.tool_calls)} 次调用${num(t.cost_usd)?' · '+usd(t.cost_usd):''}</span><span class="qm">${t.status==='pass'?'<span class="ok">通过</span>':t.status?`<span class="${t.status==='submitted'?'':'bad'}">${esc(STOP[t.status]||t.status)}</span>`:''}${num(t.reduction_pct)?` · 读取块数 ${dpct(t.reduction_pct)}`:''}${t.started_utc&&t.source==='web'?' · '+esc(localTime(t.started_utc)):''}</span></button>`;
   L.innerHTML=`${web.length?`<div class="lbl">我的实时诊断记录</div>${web.slice(0,8).map(row).join('')}`:''}
   ${samp.length?`<div class="lbl" style="margin-top:6px">内置示例 · 基准评测的真实记录</div>${samp.map(row).join('')}`:''}
   ${bench.length?`<div class="lbl" style="margin-top:6px">基准评测轨迹 · ${fmt(bench.length)} 条</div>
@@ -730,6 +731,7 @@ function renderConn(){
   <li><i>✓</i><span><code>simulate_indexes</code> 用 HypoPG 在同一连接里建虚拟索引：不写盘、不加锁，只给出规划器代价估算</span></li>
   <li><i>✓</i><span><code>compare_queries</code> 在 REPEATABLE READ 只读事务里真实执行两条 SQL，比对结果多重集和 shared buffers</span></li>
   <li><i>✓</i><span>从不执行 DDL、VACUUM、ANALYZE；所有修复都要人工确认后上线</span></li>
+  ${i.live?`<li><i>✓</i><span>${num(i.max_cost_usd)?`单次实时诊断的模型费用达到 ${usd(i.max_cost_usd)}（标准价）即停止`:'单次实时诊断没有费用上限（--max-cost-usd 0）'}；中途出错或取消时，已产生的记录也会保存，可在「回放」里查看</span></li>`:''}
   ${i.live?`<li><i>!</i><span>实时诊断会把被诊断的 SQL、执行计划、表结构与统计信息等工具输出发送给模型服务商（${esc(i.model.litellm_model)}）；数据库密码不会发送。涉及敏感数据时请先确认服务商的数据政策</span></li>`:''}</ul>
   ${i.db?`<p>扩展：${esc(Object.entries(i.db.extensions||{}).map(([k,v])=>k+' '+v).join(' · '))}<br>${esc(Object.entries(i.db.settings||{}).map(([k,v])=>k+'='+v).join(' · '))}</p>`:''}
   <p>模型：${esc(i.model.name)}（${esc(i.model.litellm_model)}）</p>`;

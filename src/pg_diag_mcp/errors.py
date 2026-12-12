@@ -101,8 +101,46 @@ class DiagnosticToolError(Exception):
         return {"ok": False, "error": err_obj}
 
 
+# Credentials in connection strings: the password of a URI (scheme://user:PASSWORD@host, up to
+# the last "@" before the path, since an unencoded "@" may sit in the password) and a
+# password=... keyword (conninfo, or a URI query parameter), quoted or not.
+_URI_PASSWORD_RE = re.compile(r"(?P<head>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:)[^\s/]*@")
+_KW_PASSWORD_RE = re.compile(
+    r"(?P<head>\b(?:password|passwd|pwd)\s*=\s*)(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|[^\s&;,)]+)",
+    re.IGNORECASE,
+)
+REDACTED = "***"
+
+
+def redact_secrets(text: str) -> str:
+    """Remove database passwords from a message before it reaches a client, a log or a model."""
+    text = _URI_PASSWORD_RE.sub(lambda m: f"{m.group('head')}{REDACTED}@", text)
+    return _KW_PASSWORD_RE.sub(lambda m: f"{m.group('head')}{REDACTED}", text)
+
+
+def _redact_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {k: _redact_value(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return type(value)(_redact_value(v) for v in value)
+    return value
+
+
 def map_pg_exception(exc: BaseException, config: ServerConfig | None = None) -> DiagnosticToolError:
-    """Translate a psycopg database error into a structured DiagnosticToolError."""
+    """Translate a psycopg database error into a structured DiagnosticToolError, with any
+    connection password removed from every text it carries."""
+    err = _map_pg_exception(exc, config)
+    err.message = redact_secrets(err.message)
+    err.hint = redact_secrets(err.hint)
+    err.next_action = redact_secrets(err.next_action)
+    err.details = _redact_value(err.details)
+    err.args = (err.message,)
+    return err
+
+
+def _map_pg_exception(exc: BaseException, config: ServerConfig | None) -> DiagnosticToolError:
     if isinstance(exc, DiagnosticToolError):
         return exc
 

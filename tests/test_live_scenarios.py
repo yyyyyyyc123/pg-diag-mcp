@@ -830,3 +830,30 @@ def test_simulate_indexes_estimate_basis_shows_a_database_level_cost_setting(run
         finally:
             svc.close()
     assert out["estimate_basis"]["planner_settings"]["random_page_cost"] == "40"
+
+
+def test_table_less_vacuum_touches_user_tables_only(runner: ScenarioRunner) -> None:
+    """A submitted bare `VACUUM` is run over the clone's user tables by name: the grader (a
+    superuser) never vacuums the system catalogs, and the scenario's tables are still processed.
+    Each fix statement also runs under the grader's statement_timeout."""
+    from pg_diag_mcp.bench.grader import FIX_STATEMENT_TIMEOUT, _apply_maintenance_fix
+
+    scenario = _scenario("dev_002_orders_failed_import_bloat")
+    with runner.prepared_clone(scenario, prefix="vacuumall") as clone:
+        with psycopg.connect(clone.admin_dsn, autocommit=True) as conn:
+            before = dict(conn.execute(
+                "SELECT relid::regclass::text, vacuum_count FROM pg_stat_all_tables "
+                "WHERE relid IN ('pg_class'::regclass, 'pg_attribute'::regclass, 'orders'::regclass)"
+            ).fetchall())
+        out = _apply_maintenance_fix(clone, scenario, ["VACUUM"])
+        assert out["executed"] == ["VACUUM"]
+        with psycopg.connect(clone.admin_dsn, autocommit=True) as conn:
+            conn.execute("SELECT pg_stat_force_next_flush()")
+            after = dict(conn.execute(
+                "SELECT relid::regclass::text, vacuum_count FROM pg_stat_all_tables "
+                "WHERE relid IN ('pg_class'::regclass, 'pg_attribute'::regclass, 'orders'::regclass)"
+            ).fetchall())
+    assert after["orders"] > before["orders"]
+    assert after["pg_class"] == before["pg_class"]
+    assert after["pg_attribute"] == before["pg_attribute"]
+    assert FIX_STATEMENT_TIMEOUT == "300s"

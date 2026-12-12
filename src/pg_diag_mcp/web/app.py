@@ -31,6 +31,12 @@ from pg_diag_mcp.web.trajectory import TrajectoryIndex
 STATIC = Path(__file__).parent / "static"
 MAX_SQL_CHARS = 20_000
 INFO_DB_TIMEOUT_S = 8.0
+SLOW_QUERIES_TIMEOUT_S = 15.0
+# A run request is {"sql": ..., "query_id": ...}; MAX_SQL_CHARS of SQL fits many times over.
+MAX_RUN_BODY_BYTES = 64 * 1024
+# How long shutdown waits for cancelled runs to stop their MCP server processes.
+SHUTDOWN_GRACE_S = 10.0
+DEFAULT_MAX_COST_USD = 0.50
 # Finished runs kept in memory for late viewers; older ones are dropped (their saved logs stay).
 MAX_FINISHED_RUNS = 50
 # Accepted by find_slow_queries (tools/slow_queries.py); anything else falls back to total_time.
@@ -45,6 +51,8 @@ class WebConfig:
     runs_dir: Path | None = None
     max_steps: int = DEFAULT_MAX_STEPS
     max_concurrent_runs: int = 2
+    # Standard-price cost at which a live run stops (stop_reason cost_limit); None: no limit.
+    max_cost_usd: float | None = DEFAULT_MAX_COST_USD
     # Address the server is bound to (its name is accepted as Host), and the access token required
     # on every request when the console is reachable from other machines (see guard.py).
     bind_host: str = "127.0.0.1"
@@ -99,12 +107,19 @@ class Console:
                 self._svc = DiagnosticService(self.db_config)
             return self._svc
 
-    def close(self) -> None:
+    async def aclose(self) -> None:
+        """Cancel the live runs and wait for them, so each one closes its MCP server process
+        (run_live leaves the stdio_client context on cancel), then close the database pool."""
+        tasks = [r.task for r in self.runs.values() if r.task is not None and not r.task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            _, pending = await asyncio.wait(tasks, timeout=SHUTDOWN_GRACE_S)
+            if pending:
+                print(f"[web] {len(pending)} live run(s) did not stop within {SHUTDOWN_GRACE_S:g} s",
+                      flush=True)
         if self._svc is not None:
-            self._svc.close()
-        for run in self.runs.values():
-            if run.task and not run.task.done():
-                run.task.cancel()
+            await run_in_threadpool(self._svc.close)
 
     # ------------------------------------------------------------------ routes
     async def info(self, request: Request) -> Response:
@@ -115,6 +130,7 @@ class Console:
                       "missing_keys": await run_in_threadpool(_missing_keys, cfg.spec.litellm_model),
                       "litellm_installed": _litellm_installed(), "install_hint": INSTALL_HINT},
             "max_steps": cfg.max_steps,
+            "max_cost_usd": cfg.max_cost_usd,
             "replay": True,
         }
         if self.db_config is not None:
@@ -168,7 +184,14 @@ class Console:
         sort_by = request.query_params.get("sort_by", "total_time")
         if sort_by not in SLOW_QUERY_SORTS:
             sort_by = "total_time"
-        res = await run_in_threadpool(lambda: self.svc().find_slow_queries(sort_by, 15))
+        try:
+            res = await asyncio.wait_for(
+                run_in_threadpool(lambda: self.svc().find_slow_queries(sort_by, 15)),
+                SLOW_QUERIES_TIMEOUT_S)
+        except TimeoutError:
+            return JSONResponse({"ok": False, "error": f"{SLOW_QUERIES_TIMEOUT_S:g} 秒内没有取到慢查询："
+                                 "检查数据库是否在运行、是否负载过高。也可以直接粘贴 SQL 诊断。"},
+                                status_code=504)
         return JSONResponse(res)
 
     async def start_run(self, request: Request) -> Response:
@@ -177,6 +200,10 @@ class Console:
         ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if ctype != "application/json":
             return JSONResponse({"ok": False, "error": "请求体必须是 application/json"}, status_code=415)
+        raw = await _read_body(request, MAX_RUN_BODY_BYTES)
+        if raw is None:
+            return JSONResponse({"ok": False, "error": f"请求体超过 {MAX_RUN_BODY_BYTES // 1024} KiB"},
+                                status_code=413)
         if not self.cfg.dsn:
             return JSONResponse({"ok": False, "error": "未配置数据库（--dsn），只能回放"}, status_code=400)
         if not _litellm_installed():
@@ -190,7 +217,6 @@ class Console:
         if len(active) >= self.cfg.max_concurrent_runs:
             return JSONResponse({"ok": False, "error": "同时进行的诊断已达上限，请稍后再试"},
                                 status_code=429)
-        raw = await request.body()
         try:
             body = json.loads(raw) if raw.strip() else {}  # empty body: diagnose the top query
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -211,7 +237,7 @@ class Console:
         self.runs[run.id] = run
         run.task = asyncio.create_task(run_live(
             run, dsn=self.cfg.dsn, spec=self.cfg.spec, runs_dir=self.cfg.runs_dir,
-            max_steps=self.cfg.max_steps))
+            max_steps=self.cfg.max_steps, cost_limit_usd=self.cfg.max_cost_usd))
         return JSONResponse({"ok": True, "id": run.id})
 
     async def run_events(self, request: Request) -> Response:
@@ -258,6 +284,24 @@ class Console:
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
 
 
+async def _read_body(request: Request, limit: int) -> bytes | None:
+    """The request body, or None as soon as it is known to exceed `limit` bytes."""
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > limit:
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def create_app(cfg: WebConfig) -> Starlette:
     console = Console(cfg)
     routes = [
@@ -273,7 +317,7 @@ def create_app(cfg: WebConfig) -> Starlette:
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette):  # noqa: ANN202
         yield
-        console.close()
+        await console.aclose()
 
     guard = Middleware(RequestGuard, bind_host=cfg.bind_host, token=cfg.token)
     app = Starlette(routes=routes, lifespan=lifespan, middleware=[guard])

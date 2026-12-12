@@ -100,6 +100,19 @@ _FORBIDDEN_FUNCTIONS = frozenset(
         "pg_prewarm",
         "loread",
         "lowrite",
+        # Second hardening pass (v0.1.2). table_to_xml* run a full scan of any table named in a
+        # string, which the table extraction above cannot see. The BRIN / GIN maintenance
+        # functions write to an index outside the query, and hypopg_hide_index hides a *real*
+        # index from the planner for the rest of the pooled connection's life (it is not undone
+        # by the sandbox ROLLBACK), silently changing every later plan.
+        "table_to_xml",
+        "table_to_xmlschema",
+        "table_to_xml_and_xmlschema",
+        "brin_summarize_new_values",
+        "brin_summarize_range",
+        "brin_desummarize_range",
+        "gin_clean_pending_list",
+        "hypopg_hide_index",
     }
 )
 
@@ -137,9 +150,10 @@ _FORBIDDEN_FUNCTION_PREFIXES = (
     # Every dblink entry point (dblink_connect, dblink_send_query, ...).
     "dblink",
 )
-# Deliberately NOT blocked: hypopg_* functions. A hypothetical index lives in the backend's
-# memory and survives the sandbox ROLLBACK on that pooled connection, but it changes no data and
-# is how Profile E (execute_sql only) simulates indexes: 40 of its M3 trials did so.
+# Deliberately NOT blocked: the other hypopg_* functions. A hypothetical index lives in the
+# backend's memory and survives the sandbox ROLLBACK on that pooled connection, but it changes no
+# data and is how Profile E (execute_sql only) simulates indexes: 40 of its M3 trials did so.
+# hypopg_hide_index (above) is the exception: it hides an index that exists.
 
 
 def is_forbidden_function(name: str) -> bool:
@@ -393,10 +407,16 @@ def analyze_sql(sql_text: str) -> AnalyzedSQL:
         for node in root.walk()
     )
 
+    # SELECT ... FOR UPDATE / NO KEY UPDATE / SHARE / KEY SHARE (anywhere, CTEs and subqueries
+    # included) takes row locks and needs UPDATE privilege: it is not a read. Classified like DML,
+    # it can still be planned (EXPLAIN without ANALYZE takes no row lock) but is never executed
+    # by the read-only paths (compare_queries, execute_sql, the grader).
+    has_row_lock = any(isinstance(node, exp.Lock) for node in root.walk())
+
     if has_ddl_or_cmd:
         kind = StatementKind.FORBIDDEN
     elif isinstance(root, _WRITE_DML_NODES) or (
-        isinstance(root, _READ_ROOT_NODES) and has_nested_dml
+        isinstance(root, _READ_ROOT_NODES) and (has_nested_dml or has_row_lock)
     ):
         kind = StatementKind.WRITE_DML
     elif isinstance(root, _READ_ROOT_NODES):

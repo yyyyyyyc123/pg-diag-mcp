@@ -19,6 +19,10 @@ database role, so any request that reaches it acts as the user. Three things are
   the address bar, history or Referer; GET/HEAD only, other methods are served directly), from that cookie, or from an `Authorization: Bearer`
   header. With a token, any Host is accepted: the token is the boundary. The console speaks plain
   HTTP: on a network you do not trust, put it behind a TLS proxy.
+
+Every response, refusals and redirects included, also carries SECURITY_HEADERS: no page may frame
+the console (a transparent <iframe> could otherwise trick the user into clicking "start" on a
+same-origin POST /api/runs), no MIME sniffing, and no Referer to other sites.
 """
 
 from __future__ import annotations
@@ -38,6 +42,13 @@ ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 TOKEN_COOKIE = "pgdiag_token"
+SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"x-frame-options", b"DENY"),
+    (b"content-security-policy", b"frame-ancestors 'none'"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"no-referrer"),
+)
+_SECURITY_HEADER_NAMES = frozenset(name for name, _ in SECURITY_HEADERS)
 
 
 def is_loopback(host: str) -> bool:
@@ -72,6 +83,7 @@ class RequestGuard:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        send = _with_security_headers(send)
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         host = headers.get("host", "")
 
@@ -119,6 +131,18 @@ class RequestGuard:
             return False
         parts = urlsplit(origin)
         return parts.netloc.lower() == host.strip().lower() and parts.scheme in {"http", "https"}
+
+
+def _with_security_headers(send: Send) -> Send:
+    """Add SECURITY_HEADERS to the response start, replacing any the app set itself."""
+
+    async def wrapped(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            kept = [(k, v) for k, v in message.get("headers", []) if k.lower() not in _SECURITY_HEADER_NAMES]
+            message = {**message, "headers": [*kept, *SECURITY_HEADERS]}
+        await send(message)
+
+    return wrapped
 
 
 def _cookie(header: str, name: str) -> str:

@@ -11,6 +11,7 @@ from pathlib import Path
 from pg_diag_mcp.bench.agent_runner import DEFAULT_MAX_STEPS
 
 DEFAULT_MODEL = "deepseek-flash-think"
+DEFAULT_MAX_COST_USD = 0.50  # same as pg_diag_mcp.web.app.DEFAULT_MAX_COST_USD
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -34,6 +35,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--runs-dir", default="runs/web",
                     help="Where live runs are saved for replay (default: runs/web). Empty to disable.")
     ap.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS)
+    ap.add_argument("--max-cost-usd", type=float, default=DEFAULT_MAX_COST_USD,
+                    help=f"Stop a live diagnosis once its model cost (standard price) reaches this "
+                    f"many USD (default: {DEFAULT_MAX_COST_USD:.2f}; 0 = no limit). Models without "
+                    "a price in the registry are not limited.")
     ap.add_argument("--host", default="127.0.0.1",
                     help="Address to bind (default: 127.0.0.1). Anything but a loopback address "
                     "needs --insecure-network.")
@@ -46,7 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = build_parser().parse_args(argv)
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    if args.max_cost_usd < 0 or args.max_cost_usd != args.max_cost_usd:  # negative or NaN
+        ap.error("--max-cost-usd must be >= 0")
 
     from pg_diag_mcp.web.guard import is_loopback
 
@@ -74,6 +82,7 @@ def main(argv: list[str] | None = None) -> None:
 
     app = create_app(WebConfig(dsn=dsn, spec=get_model(args.model, args.registry or DEFAULT_REGISTRY), benchmark_dirs=results,
                                runs_dir=runs_dir, max_steps=args.max_steps,
+                               max_cost_usd=args.max_cost_usd or None,
                                bind_host=args.host, token=token))
     print(f"[web] database: {'configured' if dsn else 'none (replay only)'} · model: {args.model}")
     shown = f"[{args.host}]" if ":" in args.host else args.host

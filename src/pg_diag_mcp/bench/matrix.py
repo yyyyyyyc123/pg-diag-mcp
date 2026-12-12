@@ -119,6 +119,25 @@ def plan_sha256(plan: Sequence[PlannedTrial]) -> str:
     ).hexdigest()
 
 
+def _env_value(raw: str) -> str:
+    """Value of a KEY=VALUE line, as dotenv tools read it. A value in matching quotes is taken
+    verbatim between them (a trailing ` # comment` after the closing quote is dropped); an
+    unquoted value ends at ` #` (a `#` after whitespace). Quotes that do not pair up are kept:
+    `p@ss"word'` stays `p@ss"word'`."""
+    value = raw.strip()
+    if value[:1] in {'"', "'"}:
+        end = value.find(value[0], 1)
+        if end != -1:
+            rest = value[end + 1:].strip()
+            if not rest or rest.startswith("#"):
+                return value[1:end]
+        if len(value) >= 2 and value[-1] == value[0]:
+            return value[1:-1]  # the quote character also occurs inside: keep everything between
+        return value
+    cut = re.search(r"\s#", value)
+    return value[:cut.start()].rstrip() if cut else value
+
+
 def load_env_file(path: str | Path) -> list[str]:
     """KEY=VALUE lines (comments, blank lines and `export ` prefixes allowed) into os.environ.
     Existing variables win. Returns the names set; values are never logged."""
@@ -130,7 +149,7 @@ def load_env_file(path: str | Path) -> list[str]:
         if line.startswith("export "):
             line = line[len("export "):]
         key, value = line.split("=", 1)
-        key, value = key.strip(), value.strip().strip('"').strip("'")
+        key, value = key.strip(), _env_value(value)
         if key and key not in os.environ:
             os.environ[key] = value
             names.append(key)

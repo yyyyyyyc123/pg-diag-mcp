@@ -79,6 +79,9 @@ _TARGET_LIST_RE = re.compile(
 _OPTS_RE = re.compile(r"^\s*\((?P<opts>[^)]*)\)(?P<rest>.*)$", re.DOTALL)
 _HEAD_RE = re.compile(r"^\s*(?P<kw>VACUUM|ANALY[SZ]E|REINDEX|CLUSTER)\b(?P<rest>.*)$", re.I | re.DOTALL)
 _SYSTEM_SCHEMAS = {"pg_catalog", "information_schema", "pg_toast"}
+# Upper bound for one submitted CREATE INDEX / VACUUM / REINDEX / CLUSTER on a trial clone: far
+# above what any scenario needs, low enough that a pathological fix cannot hang a trial.
+FIX_STATEMENT_TIMEOUT = "300s"
 
 # Options that are executed as written (value kept). ANALYZE / VERBOSE are handled separately.
 _VACUUM_EXEC_OPTS = {
@@ -367,8 +370,10 @@ def time_query(
     nested-loop / per-row-subplan plans that scenarios are about, and a single run is noisy.
     """
     bound, bound_params = _bind_graded_query(sql_text, params)
+    config = resolve_config_actions(clone, config)
     samples: list[float] = []
-    with psycopg.connect(clone.admin_dsn, autocommit=True) as conn:
+    # The read-only role runs the (possibly model-written) query: the superuser never does.
+    with psycopg.connect(clone.readonly_dsn, autocommit=True) as conn:
         conn.adapters.register_dumper(str, StrDumperUnknown)
         conn.prepare_threshold = None
         with conn.cursor() as cur:
@@ -395,16 +400,19 @@ def measure_query(
 ) -> dict[str, Any]:
     """EXPLAIN (ANALYZE, BUFFERS) a SELECT twice and report run 2.
 
-    Each run uses a FRESH connection and its own READ ONLY transaction, so nothing the
-    query does in run 1 (hint bits aside) can change how run 2 is planned. The metric is
+    Each run uses a FRESH connection of the clone's read-only role and its own READ ONLY
+    transaction, so nothing the query does in run 1 (hint bits aside) can change how run 2 is
+    planned. The metric is
     `shared hit + shared read + temp read + temp written` of the root node, so sort / hash
     spills count. Validated config actions are applied to each run's session first.
     """
     bound, bound_params = _bind_graded_query(sql_text, params)
+    config = resolve_config_actions(clone, config)
     settings: dict[str, str] = {}
     plan: dict[str, Any] = {}
     for _ in range(2):
-        with psycopg.connect(clone.admin_dsn, autocommit=True) as conn:
+        # The read-only role runs the (possibly model-written) query: the superuser never does.
+        with psycopg.connect(clone.readonly_dsn, autocommit=True) as conn:
             conn.adapters.register_dumper(str, StrDumperUnknown)
             conn.prepare_threshold = None
             with conn.cursor() as cur:
@@ -594,6 +602,18 @@ def _server_default(cur: psycopg.Cursor[Any], name: str) -> str:
     return f"{row[0]}{unit}"
 
 
+def resolve_config_actions(clone: ClonedDatabase, actions: Sequence[ConfigAction]) -> list[ConfigAction]:
+    """Replace RESET / DEFAULT (value None) by the server-level value, read as the clone's admin.
+
+    pg_file_settings is readable only by superusers and pg_read_all_settings, and the graded
+    query runs as the read-only role: it gets concrete values. No model text is executed here."""
+    if all(a.value is not None for a in actions):
+        return list(actions)
+    with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
+        return [a if a.value is not None else ConfigAction(a.name, _server_default(cur, a.name))
+                for a in actions]
+
+
 def apply_config_actions(cur: psycopg.Cursor[Any], actions: Sequence[ConfigAction]) -> dict[str, str]:
     """Apply to the session, read back (server-side unit parsing) and enforce the ranges."""
     applied: dict[str, str] = {}
@@ -638,6 +658,7 @@ def _apply_index_fix(clone: ClonedDatabase, scenario: Scenario, statements: list
         except DiagnosticToolError as exc:
             raise GradingError(exc.message) from exc
     with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
+        cur.execute(f"SET statement_timeout = '{FIX_STATEMENT_TIMEOUT}'")
         before = _index_oids(cur)
         for ddl in ddls:
             cur.execute(ddl)
@@ -772,7 +793,14 @@ def _apply_maintenance_fix(clone: ClonedDatabase, scenario: Scenario, statements
     for action in actions:
         if action.sql:
             with psycopg.connect(clone.admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
-                cur.execute(action.sql)
+                cur.execute(f"SET statement_timeout = '{FIX_STATEMENT_TIMEOUT}'")
+                stmt = action.sql
+                if action.kind == "vacuum" and not action.relations:
+                    # A table-less VACUUM would also process every system catalog of the clone
+                    # (as a superuser). Name the user tables instead: same effect on the graded
+                    # query, nothing outside the scenario's data is touched.
+                    stmt = _vacuum_user_tables(cur, action.sql)
+                cur.execute(stmt)
             executed.append(action.sql)
             if action.kind == "vacuum":
                 refreshed |= {_bare_table_name(t) for t in action.relations} or {"*"}
@@ -781,6 +809,24 @@ def _apply_maintenance_fix(clone: ClonedDatabase, scenario: Scenario, statements
         if action.analyze_targets is not None:
             analyzed += _restore_post_analyze(clone, scenario, action.analyze_targets, refreshed)
     return {"executed": executed, "post_analyze_stats_tables": analyzed}
+
+
+def _vacuum_user_tables(cur: psycopg.Cursor[Any], vacuum_sql: str) -> str:
+    """`VACUUM [(options)]` -> the same over every user table / materialized view of the clone."""
+    cur.execute(
+        """
+        SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname)
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind IN ('r', 'm') AND NOT c.relisshared
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%'
+        ORDER BY 1
+        """
+    )
+    names = [str(r[0]) for r in cur.fetchall()]
+    if not names:
+        raise GradingError("VACUUM without a table: the clone has no user tables")
+    return f"{vacuum_sql} {', '.join(names)}"
 
 
 _PLACEHOLDER_RE = re.compile(r"\$(\d+)")

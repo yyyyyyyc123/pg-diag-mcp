@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, cast
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg.types.string import StrDumperUnknown
@@ -14,6 +16,22 @@ from psycopg_pool import ConnectionPool
 
 from pg_diag_mcp.config import ServerConfig
 from pg_diag_mcp.errors import DiagnosticToolError, ErrorCode, map_pg_exception
+
+# libpq waits forever by default (the OS gives up on an unreachable host after a minute or more),
+# holding a worker thread the whole time. Used unless the DSN or PGCONNECT_TIMEOUT sets one.
+DEFAULT_CONNECT_TIMEOUT_S = 5
+
+
+def connection_kwargs(dsn: str, environ: dict[str, str] | None = None) -> dict[str, Any]:
+    """Extra libpq parameters for the pool: a connect_timeout when none is configured."""
+    env = os.environ if environ is None else environ
+    try:
+        explicit = "connect_timeout" in conninfo_to_dict(dsn)
+    except psycopg.ProgrammingError:
+        explicit = False  # malformed DSN: let the connection attempt report it
+    if explicit or env.get("PGCONNECT_TIMEOUT"):
+        return {}
+    return {"connect_timeout": DEFAULT_CONNECT_TIMEOUT_S}
 
 
 class _TimeoutGuardedCursor:
@@ -83,7 +101,8 @@ class DatabaseManager:
                 # runs would then silently measure a different plan than the application
                 # (which sends unprepared statements) gets, e.g. a fast plan for a target that
                 # is slow with its real parameters (seen on dev_003).
-                kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": None},
+                kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": None,
+                        **connection_kwargs(self.config.dsn)},
                 configure=self._configure_connection,
                 reset=self._reset_connection,
                 open=True,
