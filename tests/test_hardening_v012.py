@@ -53,7 +53,11 @@ def _client(app: Any, **kw: Any) -> TestClient:
 def test_security_headers_cover_clickjacking_sniffing_and_referrer() -> None:
     assert EXPECTED_HEADERS == {
         "x-frame-options": "DENY",
-        "content-security-policy": "frame-ancestors 'none'",
+        "content-security-policy": (
+            "default-src 'self'; script-src 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; "
+            "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
     }

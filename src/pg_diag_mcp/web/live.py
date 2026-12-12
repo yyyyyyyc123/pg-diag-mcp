@@ -125,7 +125,9 @@ class _ObservedSession:
             text = "".join(getattr(c, "text", "") for c in res.content)
             is_error = bool(getattr(res, "is_error", False))
         except Exception as exc:  # transport errors are shown to the model, as in the harness
-            text, is_error = json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), True
+            # ... and to the browser and the saved log: never with a connection password in them.
+            detail = redact_secrets(f"{type(exc).__name__}: {exc}")
+            text, is_error = json.dumps({"ok": False, "error": detail}), True
         ms = round((time.monotonic() - t0) * 1000, 1)
         rec = {"type": "tool", "name": name, "args": arguments, "output": text, "is_error": is_error}
         self._log.append(rec)
@@ -147,13 +149,18 @@ _CHILD_ENV_PREFIXES = ("LC_", "SSL_", "PG_DIAG_")
 # libpq's own variables (PGHOST, PGSSLMODE, PGPASSFILE, ...) have no underscore after "PG";
 # that keeps out e.g. PG_BENCH_ADMIN_DSN, the benchmark's superuser connection string.
 _LIBPQ_ENV_RE = re.compile(r"PG[A-Z]+")
+# ...except credentials meant for other connections: libpq would use PGPASSWORD for the
+# console's DSN whenever that has no password of its own. The DSN must carry its own (or use a
+# PGPASSFILE / ~/.pgpass entry, which is per host, database and user).
+_CHILD_ENV_EXCLUDED = frozenset({"PGPASSWORD"})
 
 
 def child_environment(environ: dict[str, str] | None = None) -> dict[str, str]:
     source = os.environ if environ is None else environ
     return {k: v for k, v in source.items()
-            if k.upper() in _CHILD_ENV_NAMES or k.upper().startswith(_CHILD_ENV_PREFIXES)
-            or _LIBPQ_ENV_RE.fullmatch(k)}
+            if k.upper() not in _CHILD_ENV_EXCLUDED
+            and (k.upper() in _CHILD_ENV_NAMES or k.upper().startswith(_CHILD_ENV_PREFIXES)
+                 or _LIBPQ_ENV_RE.fullmatch(k))}
 
 
 def server_command(dsn: str) -> tuple[str, list[str], dict[str, str]]:

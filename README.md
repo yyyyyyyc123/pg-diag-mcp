@@ -89,7 +89,11 @@ template for production.
 
 Client configuration for **Claude Desktop, Claude Code and Cursor**: [`examples/mcp/`](examples/mcp/).
 Environment variables: [`.env.example`](.env.example). Options: `--profile A..E`,
-`--statement-timeout-ms`, `--transport stdio|sse|streamable-http`.
+`--statement-timeout-ms`, `--transport stdio|sse|streamable-http`. The `sse` and
+`streamable-http` transports listen on `127.0.0.1:8000` **without authentication**: any process
+or user on the machine can call the tools with the server's database role. Use them locally only,
+and never forward or proxy the port without authentication in front. Security model:
+[`SECURITY.md`](SECURITY.md).
 
 ## Web Console (local)
 

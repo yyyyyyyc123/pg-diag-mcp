@@ -213,10 +213,6 @@ class Console:
         if missing:
             return JSONResponse({"ok": False, "error": f"缺少模型密钥：{', '.join(missing)}"},
                                 status_code=400)
-        active = [r for r in self.runs.values() if not r.done]
-        if len(active) >= self.cfg.max_concurrent_runs:
-            return JSONResponse({"ok": False, "error": "同时进行的诊断已达上限，请稍后再试"},
-                                status_code=429)
         try:
             body = json.loads(raw) if raw.strip() else {}  # empty body: diagnose the top query
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -232,6 +228,12 @@ class Console:
         query_id = (str(raw_qid).strip() if raw_qid is not None else "") or None
         if sql and len(sql) > MAX_SQL_CHARS:
             return JSONResponse({"ok": False, "error": "SQL 太长"}, status_code=400)
+        # Check and register with no await in between: on one event loop no other request can
+        # run between these lines, so concurrent requests cannot both pass the limit.
+        active = [r for r in self.runs.values() if not r.done]
+        if len(active) >= self.cfg.max_concurrent_runs:
+            return JSONResponse({"ok": False, "error": "同时进行的诊断已达上限，请稍后再试"},
+                                status_code=429)
         self._prune_runs()
         run = new_run(sql, query_id)
         self.runs[run.id] = run

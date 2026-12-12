@@ -4,10 +4,18 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from dataclasses import replace
 
 from pg_diag_mcp.config import ServerConfig
 from pg_diag_mcp.server import create_mcp_server
+
+HTTP_TRANSPORT_WARNING = (
+    "[pg-diag-mcp] warning: the HTTP transport has no authentication. It listens on "
+    "127.0.0.1:8000 (Host / Origin checked against DNS rebinding), and any local process or user "
+    "can call the tools with this server's database role. Do not forward or proxy the port "
+    "without putting authentication in front of it."
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -42,7 +50,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--transport",
         choices=["stdio", "sse", "streamable-http"],
         default=os.environ.get("PG_DIAG_TRANSPORT", "stdio"),
-        help="MCP transport protocol (default: stdio).",
+        help="MCP transport protocol (default: stdio). sse and streamable-http listen on "
+        "127.0.0.1:8000 with NO authentication: any process or user on this machine can call the "
+        "tools with this server's database role. Local use only; never expose the port.",
     )
     return parser
 
@@ -58,6 +68,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.allow_write_analyze:
         cfg = replace(cfg, allow_write_analyze=True)
 
+    if args.transport != "stdio":
+        print(HTTP_TRANSPORT_WARNING, file=sys.stderr, flush=True)
     mcp = create_mcp_server(cfg)
     mcp.run(transport=args.transport)  # type: ignore[arg-type]
 

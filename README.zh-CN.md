@@ -64,7 +64,8 @@ uv sync
 
 - **Claude Desktop / Claude Code / Cursor** 的接入配置：[`examples/mcp/`](examples/mcp/)
 - 环境变量模板：[`.env.example`](.env.example)（复制为 `.env`，该文件已被 git 忽略）
-- 常用参数：`--profile A..E`、`--statement-timeout-ms`、`--transport stdio|sse|streamable-http`
+- 常用参数：`--profile A..E`、`--statement-timeout-ms`、`--transport stdio|sse|streamable-http`。`sse` 和 `streamable-http` 传输监听 `127.0.0.1:8000`，**没有任何鉴权**：本机任何进程、任何用户都能以该 Server 的数据库角色调用工具。只在本机使用，不要在没有鉴权的情况下转发或代理这个端口
+- 安全模型与漏洞报告方式：[`SECURITY.md`](SECURITY.md)
 
 ## 本地 Web 诊断台
 

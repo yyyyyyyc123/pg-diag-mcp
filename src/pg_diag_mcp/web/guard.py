@@ -22,7 +22,8 @@ database role, so any request that reaches it acts as the user. Three things are
 
 Every response, refusals and redirects included, also carries SECURITY_HEADERS: no page may frame
 the console (a transparent <iframe> could otherwise trick the user into clicking "start" on a
-same-origin POST /api/runs), no MIME sniffing, and no Referer to other sites.
+same-origin POST /api/runs), no MIME sniffing, no Referer to other sites, and a Content Security
+Policy under which the page can load nothing but itself and its fonts, nor connect anywhere else.
 """
 
 from __future__ import annotations
@@ -42,9 +43,23 @@ ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 TOKEN_COOKIE = "pgdiag_token"
+# The page is one file: an inline script, inline styles and Google Fonts. Nothing else may load,
+# and fetch / EventSource reach only the console itself, so even an XSS could not send data out.
+CONTENT_SECURITY_POLICY = "; ".join([
+    "default-src 'self'",
+    "script-src 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+])
 SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"x-frame-options", b"DENY"),
-    (b"content-security-policy", b"frame-ancestors 'none'"),
+    (b"content-security-policy", CONTENT_SECURITY_POLICY.encode()),
     (b"x-content-type-options", b"nosniff"),
     (b"referrer-policy", b"no-referrer"),
 )
