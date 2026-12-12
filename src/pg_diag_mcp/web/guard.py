@@ -16,7 +16,7 @@ database role, so any request that reaches it acts as the user. Three things are
 * Access token, when one is set (the console was started on a non-loopback address with
   --insecure-network). It is accepted from the `token` query parameter, which is exchanged for an
   HttpOnly SameSite=Strict cookie and a redirect to the same URL without it (so it does not stay in
-  the address bar, history or Referer), from that cookie, or from an `Authorization: Bearer`
+  the address bar, history or Referer; GET/HEAD only, other methods are served directly), from that cookie, or from an `Authorization: Bearer`
   header. With a token, any Host is accepted: the token is the boundary. The console speaks plain
   HTTP: on a network you do not trust, put it behind a TLS proxy.
 """
@@ -91,10 +91,13 @@ class RequestGuard:
             if not presented or not hmac.compare_digest(presented.encode(), self.token.encode()):
                 await _deny(send, 401, "需要访问令牌：使用启动时打印的完整链接打开控制台")
                 return
-            if from_query:
-                # Trade the URL token for the cookie, then drop it from the URL.
+            if from_query and scope["method"] in {"GET", "HEAD"}:
+                # Trade the URL token for the cookie, then drop it from the URL. Only for GET/HEAD:
+                # a 303 would turn a POST into a GET. The path is re-rooted so that a request for
+                # //evil.example cannot yield a protocol-relative Location (an open redirect).
                 rest = urlencode([(k, v) for k, v in pairs if k != "token"])
-                location = scope.get("path", "/") + (f"?{rest}" if rest else "")
+                path = "/" + scope.get("path", "/").lstrip("/")
+                location = path + (f"?{rest}" if rest else "")
                 cookie = f"{TOKEN_COOKIE}={self.token}; Path=/; HttpOnly; SameSite=Strict"
                 await send({"type": "http.response.start", "status": 303, "headers": [
                     (b"location", location.encode("latin-1")), (b"set-cookie", cookie.encode("latin-1")),

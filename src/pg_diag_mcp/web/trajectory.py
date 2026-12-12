@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -231,7 +232,9 @@ class TrajectoryIndex:
         if web_dir is not None:
             self._sources.append((Path(web_dir), "web"))
         self._samples = (Path(samples_dir), "sample") if samples_dir is not None else None
+        # list() runs in Starlette's thread pool, so concurrent requests share this cache.
         self._cache: dict[Path, tuple[float, TrajectoryInfo | None]] = {}
+        self._lock = threading.Lock()
 
     def _files(self) -> Iterator[tuple[Path, str]]:
         sources = self._sources + ([self._samples] if self._samples is not None else [])
@@ -243,14 +246,25 @@ class TrajectoryIndex:
 
     def list(self) -> list[TrajectoryInfo]:
         out: list[TrajectoryInfo] = []
+        seen: set[Path] = set()
         for path, source in self._files():
-            mtime = path.stat().st_mtime
-            hit = self._cache.get(path)
-            if hit is None or hit[0] != mtime:
-                hit = (mtime, _summarize(path, source))
-                self._cache[path] = hit
+            # A log may be deleted between the directory scan and the read: skip it.
+            try:
+                mtime = path.stat().st_mtime
+                with self._lock:
+                    hit = self._cache.get(path)
+                if hit is None or hit[0] != mtime:
+                    hit = (mtime, _summarize(path, source))
+                    with self._lock:
+                        self._cache[path] = hit
+            except FileNotFoundError:
+                continue
+            seen.add(path)
             if hit[1] is not None:
                 out.append(hit[1])
+        with self._lock:
+            for gone in [p for p in self._cache if p not in seen]:
+                del self._cache[gone]
         web = sorted((t for t in out if t.source == "web"),
                      key=lambda t: t.started_utc or "", reverse=True)
         samples = sorted((t for t in out if t.source == "sample"), key=lambda t: t.path.name)
@@ -263,6 +277,12 @@ class TrajectoryIndex:
 
     def events(self, tid: str) -> list[dict[str, Any]] | None:
         info = self.get(tid)
-        if info is None:
+        return None if info is None else self.events_of(info)
+
+    @staticmethod
+    def events_of(info: TrajectoryInfo) -> list[dict[str, Any]] | None:
+        """Events of an entry already looked up with get(); None if its file is gone since."""
+        try:
+            return convert_log(read_jsonl(info.path), source=info.source)
+        except FileNotFoundError:
             return None
-        return convert_log(read_jsonl(info.path), source=info.source)

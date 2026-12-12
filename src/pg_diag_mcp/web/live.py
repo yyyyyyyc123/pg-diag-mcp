@@ -152,12 +152,6 @@ async def run_live(
             "query_id": run.query_id, "started_utc": started, "max_steps": max_steps}
     await run.emit(meta_event(meta, source="web"))
 
-    if completion_fn is None:
-        import litellm
-
-        async def completion_fn(**kw: Any) -> Any:  # noqa: F811
-            return await litellm.acompletion(num_retries=2, **kw)
-
     step = 0
 
     async def observed_completion(**kw: Any) -> Any:
@@ -195,6 +189,14 @@ async def run_live(
     error = ""
     cancelled = False
     try:
+        if completion_fn is None:
+            # The first import of LiteLLM takes seconds: keep it off the event loop. Inside the
+            # try, so a cancel or a broken install still ends the run with a `done` event.
+            litellm = await asyncio.to_thread(_import_litellm)
+
+            async def completion_fn(**kw: Any) -> Any:  # noqa: F811
+                return await litellm.acompletion(num_retries=2, **kw)
+
         if session_factory is not None:
             outcome = await drive(session_factory())
         else:
@@ -231,6 +233,12 @@ async def run_live(
     if runs_dir is not None and outcome is not None:
         _save(runs_dir, run, meta, outcome, summary)
     await run.finish()
+
+
+def _import_litellm() -> Any:
+    import litellm
+
+    return litellm
 
 
 def _save(runs_dir: Path, run: Run, meta: dict[str, Any], outcome: AgentOutcome,

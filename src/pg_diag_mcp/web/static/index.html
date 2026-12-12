@@ -281,7 +281,7 @@ kbd{font-size:11px;border:1px solid var(--line);border-bottom-width:2px;border-r
     <h2 id="dlgt">用你自己的执行计划试试</h2>
     <p>在 psql 里运行 <code>EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) 你的 SQL;</code>，把输出整段粘贴到这里。解析只在浏览器里完成，不会上传。</p>
     <textarea id="pj" spellcheck="false" placeholder='[ { "Plan": { "Node Type": "Limit", ... } } ]'></textarea>
-    <div class="dbar"><button class="cp xl" id="parse">生成热点树</button><button class="cp" id="clear">清空</button></div>
+    <div class="dbar"><button class="cp xl" id="parse">生成热点树</button><button class="cp" id="psample">填入示例</button><button class="cp" id="clear">清空</button></div>
     <div id="pout"></div>
   </div>
 </div>
@@ -295,11 +295,23 @@ const num=v=>typeof v==='number'&&isFinite(v);
 const fmt=n=>num(n)?n.toLocaleString('en-US',{maximumFractionDigits:2}):'—';
 const msf=v=>!num(v)?'—':v>=60000?(v/60000).toFixed(1)+' min':v>=1000?(v/1000).toFixed(2)+' s':v>=100?Math.round(v)+' ms':v>=1?(+v.toFixed(1))+' ms':v.toFixed(2)+' ms';
 const pctf=v=>!num(v)?'—':(Math.abs(v)>=99.9&&Math.abs(v)<100?v.toFixed(2):v.toFixed(1))+'%';
+// 降幅：正数 ↓，负数（变差）↑ 加绝对值，0 不带箭头。
+const dpct=r=>!num(r)?'—':(r>0?'↓':r<0?'↑':'')+pctf(Math.abs(r));
+const dcls=r=>num(r)&&r>0?'good':num(r)&&r<0?'bad':'';
+// 耗时倍数：防除零；变慢时说“慢 N 倍”而不是“快 0.5 倍”。
+function speed(before,after){
+  if(!num(before)||!num(after)||before<=0)return '';
+  if(after<=0)return '修复后耗时接近 0';
+  const r=before/after,f=x=>fmt(Math.round(x*10)/10);
+  if(r>=0.95&&r<=1.05)return '耗时基本不变';
+  return r>1?`快 ${f(r)} 倍`:`慢 ${f(1/r)} 倍`;
+}
 const usd=v=>num(v)?'$'+(v<0.01?v.toFixed(4):v.toFixed(3)):'—';
 const localTime=iso=>{const d=new Date(iso);return isNaN(d)?iso:d.toLocaleString('zh-CN',{hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 const bytes=b=>!num(b)?'—':b>=1073741824?(b/1073741824).toFixed(1)+' GB':b>=1048576?Math.round(b/1048576)+' MB':Math.max(1,Math.round(b/1024))+' kB';
 
-const TOOL={db_overview:'数据库概览',find_slow_queries:'查找慢查询',get_query_context:'收集查询上下文',explain_query:'执行计划分析',inspect_table:'检查表结构与统计',simulate_indexes:'虚拟索引验证',compare_queries:'改写等价校验',execute_sql:'执行 SQL',submit_diagnosis:'提交诊断结论'};
+const TOOL={db_overview:'数据库概览',find_slow_queries:'查找慢查询',get_query_context:'收集查询上下文',explain_query:'执行计划分析',inspect_table:'检查表结构与统计',simulate_indexes:'虚拟索引验证',compare_queries:'改写等价校验',execute_sql:'执行 SQL',submit_diagnosis:'提交诊断结论',
+  get_server_and_settings:'服务器版本与参数',get_database_metrics:'数据库整体指标',list_tables_health:'大表健康度',parse_query_targets:'解析查询涉及的表',get_table_schema:'表结构',get_table_indexes:'表的索引',get_table_size_and_health:'表大小与健康度',get_table_column_stats:'列统计信息',check_query_equivalence:'改写结果等价校验',compare_query_plans:'改写前后计划对比'};
 const RC={missing_or_suboptimal_index:'缺失或不合适的索引',non_sargable_predicate:'谓词无法使用索引',stale_or_missing_statistics:'统计信息过期或缺失',table_or_index_bloat:'表或索引膨胀',suboptimal_join_or_subquery:'连接或子查询低效',sort_or_memory_spill:'排序或哈希溢出到磁盘',configuration_bottleneck:'配置瓶颈',other:'其他'};
 const FIX={index:'创建索引',rewrite:'改写 SQL',analyze:'刷新统计信息',vacuum:'VACUUM 清理',config:'调整参数',none:'无需修复'};
 const TAGT={ok:'成功',hot:'发现问题',bad:'不等价',warn:'有提醒',err:'工具纠错',fin:'结论',run:'执行中'};
@@ -307,7 +319,7 @@ const VCLS={ok:'v-ok',hot:'v-hot',bad:'v-bad',warn:'v-warn',err:'v-warn',fin:'v-
 const TCLS={ok:'t-ok',hot:'t-hot',bad:'t-bad',warn:'t-warn',err:'t-warn',fin:'t-fin',run:'t-run'};
 
 const S={mode:'live',info:null,demo:null,events:[],shown:0,sel:-1,follow:true,playing:false,sp:1,tok:0,
-  run:null,runEvents:[],es:null,trajs:[],traj:null,filter:{scenario:'',status:'pass'},slow:null,slowErr:'',pick:null,own:'',startErr:''};
+  run:null,runEvents:[],es:null,sqlText:'',trajs:[],traj:null,filter:{scenario:'',status:'pass'},slow:null,slowErr:'',pick:null,own:'',startErr:''};
 
 /* ------------------------------------------------------------ 事件 → 步骤 */
 function derive(evs){
@@ -360,7 +372,7 @@ function brief(s){
   switch(s.name){
     case 'db_overview':return `PostgreSQL ${o.pg_major_version??''} · ${(o.database_metrics||{}).size_pretty||''} · ${(o.top_tables||[]).length} 张大表`;
     case 'find_slow_queries':{const q=(o.queries||[])[0];return q?`最慢：平均 ${msf(q.mean_time_ms)} · ${fmt(q.calls)} 次调用`:'没有找到慢查询'}
-    case 'simulate_indexes':{const c=o.cost_comparison||{};return `计划代价 ↓${pctf(c.cost_reduction_pct||0)} · 索引约 ${bytes(c.total_proposed_index_bytes)}${c.any_hypothetical_index_used?'':' · 未被选用'}`}
+    case 'simulate_indexes':{const c=o.cost_comparison||{};return `计划代价 ${dpct(c.cost_reduction_pct||0)} · 索引约 ${bytes(c.total_proposed_index_bytes)}${c.any_hypothetical_index_used?'':' · 未被选用'}`}
     case 'compare_queries':{const e=o.equivalence||{},p=o.performance_delta||{};return `${e.results_identical?'结果一致':'结果不一致'} · buffers ${fmt(p.original_shared_buffers)} → ${fmt(p.rewritten_shared_buffers)}`}
     case 'inspect_table':return `${(o.columns||[]).length} 列 · ${(o.indexes||[]).length} 个索引 · ${(o.size||{}).total_size||''}`;
   }
@@ -379,15 +391,15 @@ function kpis(D){
   const g=D.grade,c=[];
   const by=(arr,f)=>arr.slice().sort((a,b)=>(f(b)??-1e18)-(f(a)??-1e18))[0];
   // 1 读取块数
-  if(g&&num(g.baseline_blocks)){const r=g.reduction_pct;c.push([r>0?'good':'bad','读取块数',`${r>0?'↓':'↑'}${pctf(Math.abs(r))}`,`${fmt(g.baseline_blocks)} → ${fmt(g.post_fix_blocks)} 块`,'g','评测实测'])}
+  if(g&&num(g.baseline_blocks)){const r=g.reduction_pct;c.push([dcls(r),'读取块数',dpct(r),`${fmt(g.baseline_blocks)} → ${fmt(g.post_fix_blocks)} 块`,'g','评测实测'])}
   else{const best=by(eq,o=>(o.performance_delta||{}).shared_buffers_reduction_pct);
-    if(best){const p=best.performance_delta,r=p.shared_buffers_reduction_pct;c.push([r>0?'good':'bad','Shared buffers',`${r>=0?'↓':'↑'}${pctf(Math.abs(r))}`,`${fmt(p.original_shared_buffers)} → ${fmt(p.rewritten_shared_buffers)}`,'r','只读实测'])}
+    if(best){const p=best.performance_delta,r=p.shared_buffers_reduction_pct;c.push([dcls(r),'Shared buffers',dpct(r),`${fmt(p.original_shared_buffers)} → ${fmt(p.rewritten_shared_buffers)}`,'r','只读实测'])}
     else if(base)c.push(['','Shared buffers',fmt(base.total_shared_buffers),'基线 · 等待验证修复','r','实测'])
     else c.push(['','Shared buffers','…','等待取证','',''])}
   // 2 执行耗时
-  if(g&&num(g.baseline_ms)&&num(g.post_fix_ms))c.push(['','执行耗时',msf(g.post_fix_ms),`原 ${msf(g.baseline_ms)} · 快 ${fmt(Math.round(g.baseline_ms/g.post_fix_ms*10)/10)} 倍`,'g','评测实测']);
+  if(g&&num(g.baseline_ms)&&num(g.post_fix_ms))c.push(['','执行耗时',msf(g.post_fix_ms),`原 ${msf(g.baseline_ms)}${speed(g.baseline_ms,g.post_fix_ms)?' · '+speed(g.baseline_ms,g.post_fix_ms):''}`,'g','评测实测']);
   else{const b=by(eq.filter(o=>num((o.performance_delta||{}).rewritten_exec_time_ms)),o=>o.performance_delta.wall_time_speedup_x);
-    if(b){const p=b.performance_delta;c.push(['','执行耗时',msf(p.rewritten_exec_time_ms),`原 ${msf(p.original_exec_time_ms)} · ${fmt(p.wall_time_speedup_x)} 倍`,'i','单次，仅供参考'])}
+    if(b){const p=b.performance_delta;c.push(['','执行耗时',msf(p.rewritten_exec_time_ms),`原 ${msf(p.original_exec_time_ms)}${speed(p.original_exec_time_ms,p.rewritten_exec_time_ms)?' · '+speed(p.original_exec_time_ms,p.rewritten_exec_time_ms):''}`,'i','单次，仅供参考'])}
     else if(base&&num(base.execution_time_ms))c.push(['','执行耗时',msf(base.execution_time_ms),'基线 · EXPLAIN ANALYZE','r','实测'])
     else c.push(['','执行耗时','…','等待取证','',''])}
   // 3 计划代价
@@ -395,8 +407,8 @@ function kpis(D){
   const bc=by(eq,o=>(o.performance_delta||{}).cost_reduction_pct);
   const fix=D.submit&&(D.submit.args||{}).fix_type;
   const useCmp=bc&&num((bc.performance_delta||{}).cost_reduction_pct)&&(fix==='rewrite'||!bs);
-  if(useCmp){const p=bc.performance_delta;c.push(['','计划代价',`${p.cost_reduction_pct>=0?'↓':'↑'}${pctf(Math.abs(p.cost_reduction_pct))}`,num(p.original_total_cost)?`${fmt(p.original_total_cost)} → ${fmt(p.rewritten_total_cost)}`:'改写前后的规划器代价','h','估算'])}
-  else if(bs)c.push(['','计划代价',`↓${pctf(bs.cost_comparison.cost_reduction_pct)}`,`${fmt(bs.cost_comparison.before_total_cost)} → ${fmt(bs.cost_comparison.after_total_cost)}`,'h','HypoPG 估算']);
+  if(useCmp){const p=bc.performance_delta;c.push(['','计划代价',dpct(p.cost_reduction_pct),num(p.original_total_cost)?`${fmt(p.original_total_cost)} → ${fmt(p.rewritten_total_cost)}`:'改写前后的规划器代价','h','估算'])}
+  else if(bs)c.push(['','计划代价',dpct(bs.cost_comparison.cost_reduction_pct),`${fmt(bs.cost_comparison.before_total_cost)} → ${fmt(bs.cost_comparison.after_total_cost)}`,'h','HypoPG 估算']);
   else c.push(['','计划代价',sims.length?'未选用':'…',sims.length?'候选索引没有被规划器选中':'等待验证','','']);
   // 4 结果等价
   if(cmp.length){const bad=cmp.length-eq.length;c.push([bad?'bad':'','结果等价',bad?`✗ ${bad} 次`:`${cmp.length} / ${cmp.length}`,bad?`${cmp.length} 次校验里 ${bad} 次不一致`:`${cmp.length} 次校验结果全部一致`,'r','多重集比对'])}
@@ -423,7 +435,7 @@ function planBlock(p,label){
     const share=tot?v/tot*100:v/maxCost*100;
     const x=mm[n.node_id];
     const act=num(n.actual_rows_per_loop)?`${fmt(n.actual_rows_per_loop)}${n.actual_loops>1?' ×'+fmt(n.actual_loops):''}`:'—';
-    const det=[n.index_cond&&'Index Cond: '+n.index_cond,n.filter&&'Filter: '+n.filter,n.rows_removed_by_filter?'Rows Removed by Filter: '+fmt(n.rows_removed_by_filter):''].filter(Boolean).join(' · ');
+    const det=[n.index_cond&&'Index Cond: '+n.index_cond,...(n.conds||[]).map(([k,v])=>k+': '+v),n.filter&&'Filter: '+n.filter,n.rows_removed_by_filter?'Rows Removed by Filter: '+fmt(n.rows_removed_by_filter):''].filter(Boolean).join(' · ');
     const lab=an?msf(v):tot?fmt(v)+' 块':'代价 '+fmt(n.total_cost);
     return `<div class="nh${n===hot?' hot':''}"><div class="op"><b>${esc(n.target||n.node_type)}</b>${det?`<span>${esc(det)}</span>`:''}</div><div class="est">${fmt(n.est_rows)} → ${act}${x?`<em>×${fmt(x.mismatch_factor)}</em>`:''}</div><div class="tb"><div class="tbar"><i style="width:${Math.min(100,Math.max(share,.8))}%"></i></div><span>${lab}${tot?' · '+Math.round(share)+'%':''}</span></div></div>`}).join('');
   const w=[];
@@ -465,7 +477,7 @@ inspect_table(o){const h=o.tuple_and_stats_health||{};
   <div><h3 style="margin-top:0">索引</h3><table class="tbl"><tbody>${(o.indexes||[]).map(i=>`<tr><td><code>${esc(i.definition||i.name)}</code></td><td class="n">${esc(i.size||'')}${num(i.idx_scan)?'<br>'+fmt(i.idx_scan)+' 次扫描':''}</td></tr>`).join('')||'<tr><td>没有索引</td></tr>'}</tbody></table></div></div>
   ${(o.column_stats||[]).length?`<h3>列统计（pg_stats）</h3><div class="scroll"><table class="tbl"><thead><tr><th>列</th><th class="n">n_distinct</th><th class="n">null 比例</th><th class="n">相关性</th></tr></thead><tbody>${o.column_stats.map(c=>`<tr><td><code>${esc(c.column||c.name)}</code></td><td class="n">${fmt(c.n_distinct)}</td><td class="n">${fmt(c.null_frac)}</td><td class="n">${fmt(c.correlation)}</td></tr>`).join('')}</tbody></table></div>`:''}`},
 simulate_indexes(o){const c=o.cost_comparison||{};const r=c.cost_reduction_pct||0;const used=c.any_hypothetical_index_used;
-  return `<div class="hero"><div><div class="big ${used&&r>0?'ok':'m'}">${r>0?'↓':''}${pctf(Math.abs(r))}</div><p>计划代价 ${fmt(c.before_total_cost)} → ${fmt(c.after_total_cost)} <span class="src h">HypoPG 估算</span></p></div>
+  return `<div class="hero"><div><div class="big ${used&&r>0?'ok':'m'}">${dpct(r)}</div><p>计划代价 ${fmt(c.before_total_cost)} → ${fmt(c.after_total_cost)} <span class="src h">HypoPG 估算</span></p></div>
   <div>${(o.candidate_indexes||[]).map(i=>`<div class="ci"><code>${esc(i.ddl)}</code><span>${i.chosen_by_planner?'<span class="tag t-ok" style="margin:0">规划器选用</span>':'<span class="tag t-mute" style="margin:0">未被选用</span>'}<br><span class="qm">约 ${esc(i.estimated_size||bytes(i.estimated_bytes))}</span></span></div>`).join('')}</div></div>
   <div class="two"><div class="pane"><div class="pt"><span>加索引前</span><span>${fmt(c.before_total_cost)}</span></div><pre class="tree">${esc(treeOf(o.before_plan))}</pre></div><div class="pane"><div class="pt"><span>加虚拟索引后</span><span>${fmt(c.after_total_cost)}</span></div><pre class="tree">${esc(treeOf(o.after_plan))}</pre></div></div>
   <p class="note">HypoPG 在同一连接里创建虚拟索引，不写盘、不加锁，只影响普通 EXPLAIN 的计划选择；它不能执行查询，所以这里只有规划器代价，没有实测的 buffers 与耗时。</p>`},
@@ -494,7 +506,7 @@ function submitCard(s){const a=s.args||{},g=s.grade,st=a.statements||[];
 }
 function gradeBlock(g){const pass=g.status==='pass';
   return `<div class="gr"><h3>基准评测结果 <span class="src g">在隔离克隆库上执行修复后实测</span></h3>
-  <div class="verdict ${pass?'ok':'bad'}" style="margin:10px 0 6px"><div class="vb"><span>${pass?'✓':'✗'}</span></div><div><b>${pass?'通过':'未通过'}${num(g.reduction_pct)?' · 读取块数 ↓'+pctf(g.reduction_pct):''}</b><small>${esc(g.reason||'')}</small></div></div>
+  <div class="verdict ${pass?'ok':'bad'}" style="margin:10px 0 6px"><div class="vb"><span>${pass?'✓':'✗'}</span></div><div><b>${pass?'通过':'未通过'}${num(g.reduction_pct)?' · 读取块数 '+dpct(g.reduction_pct):''}</b><small>${esc(g.reason||'')}</small></div></div>
   <div class="mets"><span>修复前 <b>${fmt(g.baseline_blocks)}</b> 块 · <b>${msf(g.baseline_ms)}</b></span><span>修复后 <b>${fmt(g.post_fix_blocks)}</b> 块 · <b>${msf(g.post_fix_ms)}</b></span>${g.added_index_bytes?`<span>新增索引 <b>${bytes(g.added_index_bytes)}</b></span>`:''}${g.root_cause_expected?`<span>根因判断 <b>${g.root_cause_correct?'正确':'不正确'}</b>（期望：${esc(RC[g.root_cause_expected]||g.root_cause_expected)}）</span>`:''}</div>
   ${(g.equivalence_checks||[]).length?`<ul class="checks">${g.equivalence_checks.map(x=>`<li class="${x.results_identical?'ok':'bad'}"><i>${x.results_identical?'✓':'✗'}</i><span>参数 <code>${esc(JSON.stringify(x.params))}</code> 下结果${x.results_identical?'一致':'不一致'}</span></li>`).join('')}</ul>`:''}</div>`;
 }
@@ -525,7 +537,8 @@ function curSql(){
 function renderMeta(){
   const m=D.meta,sql=curSql();
   const pend=S.mode==='live'&&!m?(S.own.trim()||(S.pick&&S.pick.sql)):'';
-  $('#sql').textContent=sql||pend||(m?'（由 AI 从 pg_stat_statements 中自行找出最慢的查询）':'还没有选择');
+  S.sqlText=sql||pend||'';
+  $('#sql').textContent=S.sqlText||(m?'（由 AI 从 pg_stat_statements 中自行找出最慢的查询）':'还没有选择');
   const bits=[];
   if(m){bits.push(m.source==='web'?'实时诊断':'基准评测轨迹');if(m.model)bits.push('模型 '+m.model);if(m.scenario)bits.push('场景 '+m.scenario)}
   if(D.models)bits.push(`${D.models} 轮推理`);
@@ -600,7 +613,7 @@ function renderList(){
   const scen=[...new Set(bench.map(t=>t.scenario).filter(Boolean))].sort();
   const f=bench.filter(t=>(!S.filter.scenario||t.scenario===S.filter.scenario)&&(S.filter.status==='all'||t.status===S.filter.status));
   const shown=f.slice(0,60);
-  const row=t=>`<button class="q${S.traj===t.id?' on':''}" data-t="${esc(t.id)}"><span class="qn">${esc(t.source==='web'?(t.sql||'实时诊断（自动找最慢查询）').slice(0,70):t.scenario)}</span><span class="qm">${esc(t.model||'')} · ${fmt(t.steps)} 轮 · ${fmt(t.tool_calls)} 次调用${num(t.cost_usd)?' · '+usd(t.cost_usd):''}</span><span class="qm">${t.status==='pass'?'<span class="ok">通过</span>':t.status?`<span class="${t.status==='submitted'?'':'bad'}">${esc(t.status==='submitted'?'已提交':t.status)}</span>`:''}${num(t.reduction_pct)?` · 读取块数 ↓${pctf(t.reduction_pct)}`:''}${t.started_utc&&t.source==='web'?' · '+esc(localTime(t.started_utc)):''}</span></button>`;
+  const row=t=>`<button class="q${S.traj===t.id?' on':''}" data-t="${esc(t.id)}"><span class="qn">${esc(t.source==='web'?(t.sql||'实时诊断（自动找最慢查询）').slice(0,70):t.scenario)}</span><span class="qm">${esc(t.model||'')} · ${fmt(t.steps)} 轮 · ${fmt(t.tool_calls)} 次调用${num(t.cost_usd)?' · '+usd(t.cost_usd):''}</span><span class="qm">${t.status==='pass'?'<span class="ok">通过</span>':t.status?`<span class="${t.status==='submitted'?'':'bad'}">${esc(t.status==='submitted'?'已提交':t.status)}</span>`:''}${num(t.reduction_pct)?` · 读取块数 ${dpct(t.reduction_pct)}`:''}${t.started_utc&&t.source==='web'?' · '+esc(localTime(t.started_utc)):''}</span></button>`;
   L.innerHTML=`${web.length?`<div class="lbl">我的实时诊断记录</div>${web.slice(0,8).map(row).join('')}`:''}
   ${samp.length?`<div class="lbl" style="margin-top:6px">内置示例 · 基准评测的真实记录</div>${samp.map(row).join('')}`:''}
   ${bench.length?`<div class="lbl" style="margin-top:6px">基准评测轨迹 · ${fmt(bench.length)} 条</div>
@@ -638,11 +651,25 @@ async function startRun(){
     const j=await api('/api/runs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     closeStream();S.run=j.id;S.runEvents=[];S.events=S.runEvents;S.shown=0;S.follow=true;S.sel=-1;
     const es=new EventSource('/api/runs/'+j.id+'/events');S.es=es;
+    let errs=0;const rid=j.id;
     es.onmessage=m=>{let ev;try{ev=JSON.parse(m.data)}catch(e){return}
       S.runEvents.push(ev);
       if(S.mode==='live'){S.shown=S.events.length;render()}
-      if(ev.type==='done'){renderList();loadTrajs()}};
+      errs=0;
+      if(ev.type==='done'){renderList();loadTrajs().then(()=>{if(S.mode==='replay')renderList()})}};
     es.addEventListener('end',()=>{closeStream();renderList()});
+    // 后端重启（这次诊断已不存在，404）、访问令牌失效（401）或网络断开：浏览器会关掉流或无限重连。
+    // 连续失败 3 次或流已关闭就放弃，补一个 done 事件让界面退出“诊断进行中…”。
+    es.onerror=()=>{
+      if(S.es!==es)return;
+      if(derive(S.runEvents).done){closeStream();renderList();return}
+      errs++;
+      if(es.readyState!==EventSource.CLOSED&&errs<3)return;
+      closeStream();
+      if(S.run!==rid)return;
+      S.runEvents.push({type:'done',stop_reason:'error',error:'与诊断台后端的连接中断（后端重启、网络断开或访问令牌失效）。诊断可能仍在后台运行，结束后可在「回放」里查看记录；刷新页面后重试。'});
+      if(S.mode==='live'){S.shown=S.events.length}
+      renderList();render()};
   }catch(e){S.startErr=e.message}
   renderList();render();
 }
@@ -685,6 +712,7 @@ function md(){
 function copy(txt,b){
   if(!b.dataset.o)b.dataset.o=b.textContent;
   const done=m=>{b.textContent=m;clearTimeout(b._t);b._t=setTimeout(()=>{b.textContent=b.dataset.o},1400)};
+  if(!txt){done('没有可复制的内容');return}
   const fb=()=>{try{const t=document.createElement('textarea');t.value=txt;t.setAttribute('readonly','');t.style.cssText='position:fixed;top:0;left:0;opacity:0';document.body.appendChild(t);t.select();const ok=document.execCommand('copy');t.remove();done(ok?'已复制':'复制失败')}catch(e){done('复制失败')}};
   try{if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(txt).then(()=>done('已复制'),fb);else fb()}catch(e){fb()}
 }
@@ -701,12 +729,21 @@ function renderConn(){
   ${i.live?`<li><i>✓</i><span><code>statement_timeout = ${fmt(sf.statement_timeout_ms)} ms</code> · <code>lock_timeout = ${fmt(sf.lock_timeout_ms)} ms</code>${sf.allow_write_analyze?'':' · 写语句不允许 EXPLAIN ANALYZE'}</span></li>`:''}
   <li><i>✓</i><span><code>simulate_indexes</code> 用 HypoPG 在同一连接里建虚拟索引：不写盘、不加锁，只给出规划器代价估算</span></li>
   <li><i>✓</i><span><code>compare_queries</code> 在 REPEATABLE READ 只读事务里真实执行两条 SQL，比对结果多重集和 shared buffers</span></li>
-  <li><i>✓</i><span>从不执行 DDL、VACUUM、ANALYZE；所有修复都要人工确认后上线</span></li></ul>
+  <li><i>✓</i><span>从不执行 DDL、VACUUM、ANALYZE；所有修复都要人工确认后上线</span></li>
+  ${i.live?`<li><i>!</i><span>实时诊断会把被诊断的 SQL、执行计划、表结构与统计信息等工具输出发送给模型服务商（${esc(i.model.litellm_model)}）；数据库密码不会发送。涉及敏感数据时请先确认服务商的数据政策</span></li>`:''}</ul>
   ${i.db?`<p>扩展：${esc(Object.entries(i.db.extensions||{}).map(([k,v])=>k+' '+v).join(' · '))}<br>${esc(Object.entries(i.db.settings||{}).map(([k,v])=>k+'='+v).join(' · '))}</p>`:''}
   <p>模型：${esc(i.model.name)}（${esc(i.model.litellm_model)}）</p>`;
 }
 
 /* ------------------------------------------------------------ 粘贴执行计划（纯前端） */
+const MISMATCH_MIN_ROWS=100;
+const SAMPLE_PLAN=[{"Plan":{"Node Type":"Limit","Startup Cost":48211.3,"Total Cost":48211.33,"Plan Rows":10,"Actual Total Time":612.4,"Actual Rows":10,"Actual Loops":1,"Shared Hit Blocks":1204,"Shared Read Blocks":21876,
+  "Plans":[{"Node Type":"Sort","Total Cost":48211.33,"Plan Rows":120,"Actual Total Time":612.39,"Actual Rows":10,"Actual Loops":1,"Sort Key":["o.created_at DESC"],"Sort Method":"top-N heapsort",
+    "Plans":[{"Node Type":"Hash Join","Join Type":"Inner","Total Cost":48208.7,"Plan Rows":120,"Actual Total Time":608.9,"Actual Rows":15873,"Actual Loops":1,"Hash Cond":"(o.customer_id = c.id)","Join Filter":"(o.amount > c.credit_limit * 0.1)","Rows Removed by Join Filter":412,
+      "Plans":[{"Node Type":"Seq Scan","Relation Name":"orders","Alias":"o","Total Cost":45120.0,"Plan Rows":125,"Actual Total Time":571.2,"Actual Rows":16285,"Actual Loops":1,"Filter":"(status = 'pending'::text)","Rows Removed by Filter":1983715},
+        {"Node Type":"Hash","Total Cost":1840.0,"Plan Rows":50000,"Actual Total Time":21.6,"Actual Rows":50000,"Actual Loops":1,
+          "Plans":[{"Node Type":"Seq Scan","Relation Name":"customers","Alias":"c","Total Cost":1840.0,"Plan Rows":50000,"Actual Total Time":9.8,"Actual Rows":50000,"Actual Loops":1}]}]}]}]},
+  "Planning Time":0.41,"Execution Time":612.6}];
 function parsePlan(txt){
   let j=JSON.parse(txt);if(Array.isArray(j))j=j[0];
   const rootN=j&&(j.Plan||j);
@@ -720,11 +757,13 @@ function parsePlan(txt){
     const tot=tm(n)/par,kt=kids.reduce((s,k)=>s+tm(k)/kidPar,0);
     const rel=n['Relation Name']?' on '+n['Relation Name']:'',ix=n['Index Name']?' using '+n['Index Name']:'';
     nodes.push({node_id:++id,node_type:n['Node Type'],target:n['Node Type']+rel+ix+(loops===0?'（未执行）':''),total_cost:n['Total Cost'],est_rows:n['Plan Rows']||0,
-      actual_rows_per_loop:n['Actual Rows']||0,actual_loops:loops,self_time_ms:Math.max(0,tot-kt),filter:n.Filter,index_cond:n['Index Cond']||n['Hash Cond'],rows_removed_by_filter:n['Rows Removed by Filter']});
+      actual_rows_per_loop:n['Actual Rows']||0,actual_loops:loops,self_time_ms:Math.max(0,tot-kt),filter:n.Filter,index_cond:n['Index Cond'],rows_removed_by_filter:n['Rows Removed by Filter'],
+      conds:[['Hash Cond',n['Hash Cond']],['Merge Cond',n['Merge Cond']],['Join Filter',n['Join Filter']],['Sort Key',Array.isArray(n['Sort Key'])?n['Sort Key'].join(', '):n['Sort Key']]].filter(([,v])=>v)});
     kids.forEach(k=>walk(k,kidPar));
   };
   walk(rootN,1);
-  const mism=nodes.filter(n=>n.est_rows&&n.actual_rows_per_loop).map(n=>({node_id:n.node_id,target:n.target,est_rows:n.est_rows,actual_rows:n.actual_rows_per_loop,mismatch_factor:Math.round(Math.max(n.est_rows/n.actual_rows_per_loop,n.actual_rows_per_loop/n.est_rows)*10)/10})).filter(x=>x.mismatch_factor>=10).sort((a,b)=>b.mismatch_factor-a.mismatch_factor).slice(0,4);
+  // 与 plan_analyzer 一致：估算或实际行数至少一边 >= 100 才算偏差，避免 1 行 vs 10 行这类噪声。
+  const mism=nodes.filter(n=>n.est_rows&&n.actual_rows_per_loop&&Math.max(n.est_rows,n.actual_rows_per_loop)>=MISMATCH_MIN_ROWS).map(n=>({node_id:n.node_id,target:n.target,est_rows:n.est_rows,actual_rows:n.actual_rows_per_loop,mismatch_factor:Math.round(Math.max(n.est_rows/n.actual_rows_per_loop,n.actual_rows_per_loop/n.est_rows)*10)/10})).filter(x=>x.mismatch_factor>=10).sort((a,b)=>b.mismatch_factor-a.mismatch_factor).slice(0,4);
   const hit=rootN['Shared Hit Blocks'],read=rootN['Shared Read Blocks'];
   return {summary_metrics:{mode:'analyze',total_cost:rootN['Total Cost'],execution_time_ms:(j['Execution Time']||rootN['Actual Total Time'])||0.001,total_shared_buffers:hit!=null?(hit||0)+(read||0):undefined,actual_rows:rootN['Actual Rows']},
     hottest_nodes:nodes.slice().sort((a,b)=>b.self_time_ms-a.self_time_ms).slice(0,8),row_estimation_mismatches:mism};
@@ -743,8 +782,12 @@ syncTheme();new MutationObserver(syncTheme).observe(root,{attributes:true,attrib
 const ov=$('#ov');
 function setMode(m){if(S.mode===m)return;stopPlay();S.mode=m;
   if(m==='live'){S.events=S.runEvents;S.shown=S.events.length;S.follow=true;if(S.info&&S.info.live&&S.slow===null)loadSlow()}
-  else{S.events=[];S.shown=0;S.traj=null}
+  else{S.events=[];S.shown=0;const id=S.traj&&S.trajs.some(t=>t.id===S.traj)?S.traj:defaultTraj();S.traj=null;if(id)openTraj(id)}
   renderList();render()}
+// 回放页默认打开的轨迹：内置示例优先，其次是 blind_007 的通过记录。
+function defaultTraj(){const T=S.trajs;if(!T.length)return null;
+  const first=S.demo?T[0]:(T.find(t=>t.source==='sample')||T.find(t=>t.status==='pass'&&/blind_007/.test(t.scenario||'')&&/flash-think/.test(t.model||''))||T.find(t=>t.status==='pass')||T[0]);
+  return first.id}
 document.addEventListener('input',e=>{if(e.target.id==='ownsql'){S.own=e.target.value;const h=$('#gohint');if(h)h.textContent=goHint();if(!S.run)renderMeta()}});
 document.addEventListener('change',e=>{if(e.target.id==='fscen'){S.filter.scenario=e.target.value;renderList()}});
 document.addEventListener('click',e=>{
@@ -762,14 +805,15 @@ document.addEventListener('click',e=>{
   if(b.id==='close'){ov.classList.remove('on');return}
   if(b.id==='parse'){runParse();return}
   if(b.id==='clear'){$('#pj').value='';$('#pout').innerHTML='';return}
+  if(b.id==='psample'){$('#pj').value=JSON.stringify(SAMPLE_PLAN,null,2);runParse();return}
   if(b.id==='reload'){loadSlow();return}
   if(b.id==='go'){startRun();return}
-  if(b.id==='stop'){if(S.run)api('/api/runs/'+S.run+'/cancel',{method:'POST'}).catch(()=>{});return}
+  if(b.id==='stop'){if(S.run)api('/api/runs/'+S.run+'/cancel',{method:'POST'}).catch(err=>{S.startErr='停止失败：'+err.message+'（后端可能已重启或连接中断）';renderList()});return}
   if(b.dataset.qi){const q=S.slow.queries[+b.dataset.qi];S.pick=S.pick&&S.pick.query_id===q.query_id?null:{sql:q.sql,query_id:q.query_id};renderList();if(!S.run)renderMeta();return}
   if(b.dataset.t){openTraj(b.dataset.t);return}
   if(b.dataset.fs){S.filter.status=b.dataset.fs;renderList();return}
   if(b.dataset.s){S.follow=false;S.sel=+b.dataset.s;renderSteps();renderCard();return}
-  if(b.classList.contains('cp'))copy(b.id==='cpsql'?$('#sql').textContent:b.dataset.md?md():b.dataset.c||'',b);
+  if(b.classList.contains('cp'))copy(b.id==='cpsql'?S.sqlText:b.dataset.md?md():b.dataset.c||'',b);
 });
 document.addEventListener('keydown',e=>{
   if(ov.classList.contains('on')){if(e.key==='Escape')ov.classList.remove('on');return}
@@ -789,7 +833,7 @@ document.addEventListener('keydown',e=>{
   await loadTrajs();
   renderList();render();
   if(S.mode==='live')loadSlow();
-  else if(S.trajs.length){const first=S.demo?S.trajs[0]:(S.trajs.find(t=>t.source==='sample')||S.trajs.find(t=>t.status==='pass'&&/blind_007/.test(t.scenario||'')&&/flash-think/.test(t.model||''))||S.trajs.find(t=>t.status==='pass')||S.trajs[0]);openTraj(first.id)}
+  else{const id=defaultTraj();if(id)openTraj(id)}
 })();
 }
 </script>

@@ -273,3 +273,31 @@ def test_side_effect_and_host_functions_are_blocked(call: str) -> None:
 )
 def test_ordinary_diagnostic_queries_stay_allowed(sql: str) -> None:
     assert analyze_sql(sql).kind == StatementKind.READ
+
+
+@pytest.mark.parametrize(
+    "ddl",
+    [
+        "CREATE INDEX ON orders ((pg_sleep(10)))",
+        "CREATE INDEX idx_x ON orders ((pg_sleep(1) IS NOT NULL))",
+        "CREATE INDEX idx_p ON orders (customer_id) WHERE pg_sleep(1) IS NOT NULL",
+        "CREATE INDEX idx_d ON orders ((dblink_exec('x', 'DROP TABLE t')))",
+        "CREATE INDEX idx_s ON orders (id) WHERE set_config('statement_timeout', '0', false) = ''",
+    ],
+)
+def test_index_ddl_rejects_side_effect_functions_in_expressions_and_predicates(ddl: str) -> None:
+    with pytest.raises(DiagnosticToolError) as exc_info:
+        validate_index_ddl(ddl)
+    assert exc_info.value.error_code == ErrorCode.SQL_FORBIDDEN_FUNCTION
+
+
+@pytest.mark.parametrize(
+    "ddl",
+    [
+        "CREATE INDEX idx_l ON users (lower(email))",
+        "CREATE INDEX idx_p ON orders (customer_id) WHERE status = 'pending'",
+        "CREATE INDEX idx_c ON orders (coalesce(region, 'none'), created_at DESC)",
+    ],
+)
+def test_index_ddl_keeps_ordinary_expressions_and_predicates(ddl: str) -> None:
+    assert validate_index_ddl(ddl).startswith("CREATE INDEX")

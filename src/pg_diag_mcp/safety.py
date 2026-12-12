@@ -493,6 +493,17 @@ def validate_index_ddl(ddl: str) -> str:
             next_action="Pass only CREATE [UNIQUE] INDEX ... ON ... statements.",
         )
 
+    # Index expressions and partial-index WHERE predicates are evaluated by the planner
+    # (hypopg estimates them), so they get the same side-effect function check as queries.
+    bad_fns = sorted(fn for fn in _extract_function_names(create_node) if is_forbidden_function(fn))
+    if bad_fns:
+        raise DiagnosticToolError(
+            error_code=ErrorCode.SQL_FORBIDDEN_FUNCTION,
+            message=f"Index DDL invokes disallowed side-effect/admin function(s): {', '.join(bad_fns)}.",
+            hint="Index expressions and partial-index predicates may not call side-effect functions.",
+            next_action="Use plain columns or immutable expressions in the candidate index.",
+        )
+
     # Normalize away CONCURRENTLY / IF NOT EXISTS for hypopg_create_index compatibility
     normalized_ddl = re.sub(
         r"\bCREATE\s+(UNIQUE\s+)?INDEX\s+CONCURRENTLY\b",

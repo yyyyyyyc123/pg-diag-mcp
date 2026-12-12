@@ -1,0 +1,39 @@
+name: CI
+
+# Offline checks only: no Docker, no database, no model API keys.
+# Integration tests are tagged `live` (tests/conftest.py) and skipped here.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      # Node runs the page-logic tests in tests/test_web_hardening.py (skipped without it).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install
+        run: uv sync --frozen --all-extras
+
+      - name: Ruff
+        run: uv run ruff check .
+
+      - name: Offline tests
+        run: uv run pytest -q -m "not live"

@@ -8,6 +8,7 @@ from typing import Literal
 
 AblationProfile = Literal["A", "B", "C", "D", "E"]
 DetailLevel = Literal["summary", "full"]
+MIN_TIMEOUT_MS = 100
 
 
 def _parse_bool(val: str | None, default: bool = False) -> bool:
@@ -38,6 +39,14 @@ class ServerConfig:
     ablation_profile: AblationProfile = "A"
     pool_min_size: int = 1
     pool_max_size: int = 6
+
+    def __post_init__(self) -> None:
+        # 0 disables the timeout in PostgreSQL; a negative value is rejected by the server only
+        # at connection time. Both would remove a sandbox guarantee, so refuse them here.
+        for name in ("statement_timeout_ms", "lock_timeout_ms"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < MIN_TIMEOUT_MS:
+                raise ValueError(f"{name} must be an integer >= {MIN_TIMEOUT_MS} ms, got {value!r}")
 
     @property
     def strip_error_guidance(self) -> bool:

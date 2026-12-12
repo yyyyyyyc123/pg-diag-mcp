@@ -31,6 +31,10 @@ from pg_diag_mcp.web.trajectory import TrajectoryIndex
 STATIC = Path(__file__).parent / "static"
 MAX_SQL_CHARS = 20_000
 INFO_DB_TIMEOUT_S = 8.0
+# Finished runs kept in memory for late viewers; older ones are dropped (their saved logs stay).
+MAX_FINISHED_RUNS = 50
+# Accepted by find_slow_queries (tools/slow_queries.py); anything else falls back to total_time.
+SLOW_QUERY_SORTS = frozenset({"total_time", "mean_time", "shared_blks_read", "total_buffers"})
 
 
 @dataclass
@@ -122,30 +126,47 @@ class Console:
                 "profile": dbc.ablation_profile,
             }
             try:
-                ov = await asyncio.wait_for(
-                    run_in_threadpool(lambda: self.svc().db_overview("summary")), INFO_DB_TIMEOUT_S)
+                # Only the cheap sections: db_overview would also run pgstattuple_approx on the
+                # largest tables, which can take longer than the timeout on a big database.
+                srv, met = await asyncio.wait_for(
+                    run_in_threadpool(self._info_sections), INFO_DB_TIMEOUT_S)
             except TimeoutError:
-                ov = {"ok": False, "error": {"error_code": "DB_CONNECTION_ERROR", "message":
-                      f"{INFO_DB_TIMEOUT_S:g} 秒内没有连上数据库：检查 --dsn / PG_DIAG_DSN 和数据库是否在运行。"
-                      "回放与粘贴执行计划不受影响。"}}
-            if ov.get("ok") is False:
-                out["db_error"] = ov.get("error")
+                srv = {"ok": False, "error": {"error_code": "DB_CONNECTION_ERROR", "message":
+                       f"{INFO_DB_TIMEOUT_S:g} 秒内没有连上数据库：检查 --dsn / PG_DIAG_DSN 和数据库是否在运行。"
+                       "回放与粘贴执行计划不受影响。"}}
+                met = {}
+            failed = next((r for r in (srv, met) if r.get("ok") is False), None)
+            if failed is not None:
+                out["db_error"] = failed.get("error")
             else:
                 out["db"] = {
-                    "database": ov.get("database"),
-                    "pg_major_version": ov.get("pg_major_version"),
-                    "extensions": {k: v.get("version") for k, v in (ov.get("extensions") or {}).items()
+                    "database": srv.get("database"),
+                    "pg_major_version": srv.get("pg_major_version"),
+                    "extensions": {k: v.get("version") for k, v in (srv.get("extensions") or {}).items()
                                    if isinstance(v, dict) and v.get("installed")},
-                    "size": (ov.get("database_metrics") or {}).get("size_pretty"),
-                    "settings": ov.get("planner_and_maintenance_settings") or {},
+                    "size": (met.get("database_metrics") or {}).get("size_pretty"),
+                    "settings": srv.get("planner_and_maintenance_settings") or {},
                 }
         return JSONResponse(out)
+
+    def _info_sections(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        svc = self.svc()
+        srv = svc.get_server_and_settings("summary")
+        if srv.get("ok") is False:
+            return srv, {}
+        return srv, svc.get_database_metrics("summary")
+
+    def _prune_runs(self) -> None:
+        """Keep at most MAX_FINISHED_RUNS finished runs (dicts keep insertion = start order)."""
+        finished = [rid for rid, r in self.runs.items() if r.done]
+        for rid in finished[:max(0, len(finished) - MAX_FINISHED_RUNS)]:
+            del self.runs[rid]
 
     async def slow_queries(self, request: Request) -> Response:
         if not self.cfg.dsn:
             return JSONResponse({"ok": False, "error": "未配置数据库（--dsn）"}, status_code=400)
         sort_by = request.query_params.get("sort_by", "total_time")
-        if sort_by not in {"total_time", "mean_time", "calls", "shared_buffers"}:
+        if sort_by not in SLOW_QUERY_SORTS:
             sort_by = "total_time"
         res = await run_in_threadpool(lambda: self.svc().find_slow_queries(sort_by, 15))
         return JSONResponse(res)
@@ -169,14 +190,23 @@ class Console:
         if len(active) >= self.cfg.max_concurrent_runs:
             return JSONResponse({"ok": False, "error": "同时进行的诊断已达上限，请稍后再试"},
                                 status_code=429)
+        raw = await request.body()
         try:
-            body = await request.json()
-        except json.JSONDecodeError:
-            body = {}
-        sql = (body.get("sql") or "").strip() or None
-        query_id = (str(body.get("query_id") or "").strip()) or None
+            body = json.loads(raw) if raw.strip() else {}  # empty body: diagnose the top query
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return JSONResponse({"ok": False, "error": "请求体不是合法的 JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "请求体必须是 JSON 对象"}, status_code=400)
+        raw_sql, raw_qid = body.get("sql"), body.get("query_id")
+        if raw_sql is not None and not isinstance(raw_sql, str):
+            return JSONResponse({"ok": False, "error": "sql 必须是字符串"}, status_code=400)
+        if raw_qid is not None and (isinstance(raw_qid, bool) or not isinstance(raw_qid, (str, int))):
+            return JSONResponse({"ok": False, "error": "query_id 必须是字符串或整数"}, status_code=400)
+        sql = (raw_sql or "").strip() or None
+        query_id = (str(raw_qid).strip() if raw_qid is not None else "") or None
         if sql and len(sql) > MAX_SQL_CHARS:
             return JSONResponse({"ok": False, "error": "SQL 太长"}, status_code=400)
+        self._prune_runs()
         run = new_run(sql, query_id)
         self.runs[run.id] = run
         run.task = asyncio.create_task(run_live(
@@ -219,7 +249,9 @@ class Console:
         info = await run_in_threadpool(self.index.get, tid)
         if info is None:
             return JSONResponse({"ok": False, "error": "没有这条轨迹"}, status_code=404)
-        events = await run_in_threadpool(self.index.events, tid)
+        events = await run_in_threadpool(self.index.events_of, info)
+        if events is None:
+            return JSONResponse({"ok": False, "error": "没有这条轨迹"}, status_code=404)
         return JSONResponse({"info": info.public(), "events": events})
 
     async def page(self, request: Request) -> Response:

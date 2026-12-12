@@ -30,6 +30,14 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         )
 
 
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Every integration test needs the live database: tag it `live` too, so the offline suite
+    is `pytest -m "not live"` (what CI runs)."""
+    for item in items:
+        if item.get_closest_marker("integration") is not None:
+            item.add_marker(pytest.mark.live)
+
+
 @dataclass
 class FakeColumn:
     name: str
