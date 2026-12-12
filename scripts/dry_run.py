@@ -5,7 +5,8 @@ Usage:
                             [--max-steps 25] [--out logs/dryrun/<run>]
 
 Needs the `bench` extra (LiteLLM) and the provider's API key in the environment
-(e.g. DEEPSEEK_API_KEY). Trials run one at a time (the grader times queries). Each trial writes
+(e.g. DEEPSEEK_API_KEY) or in `--env-file .env` (KEY=VALUE lines; values are never printed, and
+variables already set in the environment win). Trials run one at a time (the grader times queries). Each trial writes
 `<out>/<scenario>__<profile>.jsonl`; `<out>/summary.jsonl` gets one line per trial as it finishes
 and `<out>/summary.md` the table at the end.
 """
@@ -29,6 +30,7 @@ from pg_diag_mcp.bench.agent_runner import (  # noqa: E402
     run_trial,
     system_prompt_sha256,
 )
+from pg_diag_mcp.bench.matrix import load_env_file  # noqa: E402
 from pg_diag_mcp.bench.scenarios import discover_scenarios  # noqa: E402
 
 
@@ -67,7 +69,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--split", default="dev")
     ap.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS)
     ap.add_argument("--out", default="")
+    ap.add_argument("--env-file", default="",
+                    help="KEY=VALUE file with API keys and PG_* DSNs, e.g. .env (see .env.example)")
     args = ap.parse_args(argv)
+    if args.env_file:
+        # Before _runner(): it reads PG_BENCH_ADMIN_DSN / PG_DIAG_DSN / PG_BENCH_APP_DSN.
+        names = load_env_file(args.env_file)
+        print(f"[dry-run] loaded {len(names)} variable(s) from {args.env_file}: {', '.join(names)}")
 
     scenarios = [s for s in discover_scenarios() if s.split == args.split]
     if args.scenarios:

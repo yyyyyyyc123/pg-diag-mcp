@@ -16,8 +16,10 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +33,46 @@ from pg_diag_mcp.bench.db_manager import TemplateCloneManager  # noqa: E402
 
 DEFAULT_ADMIN_DSN = "postgresql://bench_admin:bench_admin_pass@127.0.0.1:54329/postgres"
 DEFAULT_RO_DSN = "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/postgres"
+PG_IMAGE = "postgres:18.7-bookworm@sha256:194e55feb2597b1465dbee81cc9fd8d204566cd2eb42c8d22fd6c931a38781b1"
+COMPOSE_VOLUME = "pg_diag_pg18_data"  # the `volumes:` key in docker-compose.yml
+
+
+def compose_project_name(root: Path = REPO_ROOT, environ: Mapping[str, str] | None = None) -> str:
+    """The project name Docker Compose uses for this checkout: COMPOSE_PROJECT_NAME (from the
+    environment, else the repository's .env) or the directory name, normalized as Compose does
+    (lower case, only a-z 0-9 _ -, starting with a letter or digit)."""
+    env = os.environ if environ is None else environ
+    name = env.get("COMPOSE_PROJECT_NAME", "")
+    dotenv = root / ".env"
+    if not name and dotenv.is_file():
+        from pg_diag_mcp.bench.matrix import _env_value
+
+        for line in dotenv.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.strip().removeprefix("export ").partition("=")
+            if sep and key.strip() == "COMPOSE_PROJECT_NAME":
+                name = _env_value(value)
+    name = re.sub(r"[^a-z0-9_-]", "", (name or root.name).lower()).lstrip("_-")
+    if not name:
+        raise SystemExit(f"Cannot derive a Compose project name from {root.name!r}: pass --volume")
+    return name
+
+
+def default_volume_name(root: Path = REPO_ROOT, environ: Mapping[str, str] | None = None) -> str:
+    """Name of the data volume `docker compose up` created, e.g. `pg-diag-mcp_pg_diag_pg18_data`."""
+    return f"{compose_project_name(root, environ)}_{COMPOSE_VOLUME}"
+
+
+def import_volume_command(volume: str, archive_path: Path) -> list[str]:
+    """`docker run` that empties the volume and unpacks the archive into it. The archive name is
+    passed as a positional argument ("$1"), never spliced into the shell script."""
+    return [
+        "docker", "run", "--rm",
+        "-v", f"{volume}:/pgdata",
+        "-v", f"{archive_path.parent}:/backup:ro",
+        PG_IMAGE,
+        "bash", "-c", 'rm -rf /pgdata/* /pgdata/.[!.]* && tar -xzf "/backup/$1" -C /pgdata',
+        "--", archive_path.name,
+    ]
 
 
 def _stats_fingerprint(dsn: str) -> str:
@@ -124,7 +166,7 @@ def cmd_export_volume(args: argparse.Namespace) -> None:
                 f"{args.volume}:/pgdata:ro",
                 "-v",
                 f"{archive_path.parent}:/backup",
-                "postgres:18.7-bookworm@sha256:194e55feb2597b1465dbee81cc9fd8d204566cd2eb42c8d22fd6c931a38781b1",
+                PG_IMAGE,
                 "tar",
                 "-czf",
                 f"/backup/{archive_path.name}",
@@ -145,27 +187,14 @@ def cmd_import_volume(args: argparse.Namespace) -> None:
         raise SystemExit(f"Archive not found: {archive_path}")
     print("[snapshot] Stopping postgres container before restoring pgdata...")
     subprocess.run(["docker", "compose", "stop", "postgres"], cwd=REPO_ROOT, check=True)
-    subprocess.run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "-v",
-            f"{args.volume}:/pgdata",
-            "-v",
-            f"{archive_path.parent}:/backup:ro",
-            "postgres:18.7-bookworm@sha256:194e55feb2597b1465dbee81cc9fd8d204566cd2eb42c8d22fd6c931a38781b1",
-            "bash",
-            "-c",
-            f"rm -rf /pgdata/* /pgdata/.[!.]* && tar -xzf /backup/{archive_path.name} -C /pgdata",
-        ],
-        check=True,
-    )
-    subprocess.run(["docker", "compose", "start", "postgres"], cwd=REPO_ROOT, check=True)
+    try:
+        subprocess.run(import_volume_command(args.volume, archive_path), check=True)
+    finally:  # a failed restore must not leave the database stopped
+        subprocess.run(["docker", "compose", "start", "postgres"], cwd=REPO_ROOT, check=True)
     print(f"[snapshot] Restored frozen volume snapshot from {archive_path}")
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Manage frozen benchmark DB snapshots & clones.")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -183,7 +212,8 @@ def main() -> None:
     p_export.add_argument(
         "--archive", default=str(REPO_ROOT / "snapshots" / "pgdata_frozen.tar.gz")
     )
-    p_export.add_argument("--volume", default="1_pg_diag_pg18_data")
+    p_export.add_argument("--volume", default=None,
+                          help="Docker volume (default: <compose project>_pg_diag_pg18_data)")
     p_export.add_argument("--container", default="pg-diag-mcp-db")
     p_export.set_defaults(func=cmd_export_volume)
 
@@ -191,10 +221,13 @@ def main() -> None:
     p_import.add_argument(
         "--archive", default=str(REPO_ROOT / "snapshots" / "pgdata_frozen.tar.gz")
     )
-    p_import.add_argument("--volume", default="1_pg_diag_pg18_data")
+    p_import.add_argument("--volume", default=None,
+                          help="Docker volume (default: <compose project>_pg_diag_pg18_data)")
     p_import.set_defaults(func=cmd_import_volume)
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if getattr(args, "volume", "") is None:
+        args.volume = default_volume_name()
     args.func(args)
 
 
