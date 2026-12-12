@@ -56,12 +56,31 @@ Primary grading executes `statements` on an isolated cloned database to measure 
 
 ## Quick Start (MCP Server)
 
+Point the server at **your own database**, with a read-only role (the database needs
+`pg_stat_statements`, and `hypopg` for `simulate_indexes`):
+
 ```bash
-# Benchmark PostgreSQL 18 (read-only role mcp_readonly, hypopg, pg_stat_statements, pgstattuple)
-docker compose up -d
-# Run the server over stdio against any database, with a read-only role
-uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/bench_template"
+uvx --from . pg-diag-mcp --dsn "postgresql://READONLY_USER:PASSWORD@HOST:5432/DBNAME"
 ```
+
+No database at hand? Use the bundled PostgreSQL 18 (read-only role `mcp_readonly`, `hypopg`,
+`pg_stat_statements`, `pgstattuple`):
+
+```bash
+docker compose up -d
+# An empty database with the extensions installed: checks the connection and the tools
+uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/postgres"
+
+# Something to diagnose: seed once (a few minutes), then build a trial database with a real slow
+# query and keep it open. It prints `readonly_dsn`: pass that as --dsn until you press Enter.
+uv sync
+.venv/bin/python scripts/seed_ecommerce.py
+.venv/bin/python scripts/scenario_ctl.py trial dev_001_orders_by_user_missing_index --hold
+```
+
+`bench_template` is the benchmark's **template database**: it is only ever cloned, and does not
+accept connections (it does not exist before seeding, and seeding locks it with
+`ALLOW_CONNECTIONS = false`). Do not use it as `--dsn`.
 
 The benchmark database is published on `127.0.0.1` only, and its default passwords are public
 (they are in this repository): keep it that way, or set `PG_BIND` and new passwords in `.env`

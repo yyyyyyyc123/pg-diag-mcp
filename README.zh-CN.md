@@ -36,12 +36,28 @@
 
 ## 快速开始（MCP Server）
 
+用只读角色连接**你自己的数据库**（需要 `pg_stat_statements`；`simulate_indexes` 还需要 `hypopg`）：
+
 ```bash
-# 启动基准用 PostgreSQL 18（含只读角色 mcp_readonly、hypopg、pg_stat_statements、pgstattuple）
-docker compose up -d
-# 以只读角色、stdio 方式运行 Server
-uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/bench_template"
+uvx --from . pg-diag-mcp --dsn "postgresql://只读用户:密码@主机:5432/库名"
 ```
+
+手头没有数据库？用仓库自带的 PostgreSQL 18（含只读角色 `mcp_readonly`、`hypopg`、`pg_stat_statements`、`pgstattuple`）：
+
+```bash
+docker compose up -d
+# 已装好扩展的空库：用来确认连接和工具能用
+uvx --from . pg-diag-mcp --dsn "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/postgres"
+
+# 想要真实可诊断的慢查询：先灌一次数据（几分钟），再建一个带慢查询的试验库并保持打开。
+# 命令会打印 `readonly_dsn`，在按回车之前都可以把它作为 --dsn 使用。
+uv sync
+.venv/bin/python scripts/seed_ecommerce.py
+.venv/bin/python scripts/scenario_ctl.py trial dev_001_orders_by_user_missing_index --hold
+```
+
+`bench_template` 是基准评测的**模板库**，只用于克隆，不能直接连接：灌数据之前它不存在，灌完后会被锁成
+`ALLOW_CONNECTIONS = false`。不要把它用作 `--dsn`。
 
 基准数据库只发布在 `127.0.0.1` 上，默认口令是公开的（就在本仓库里）：请保持这样；确需对外开放时，
 先在 `.env` 里设置 `PG_BIND` 和新口令（见 [`.env.example`](.env.example)）。它是本地测试库，不是生产配置模板。
