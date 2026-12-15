@@ -58,8 +58,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = build_parser().parse_args(argv)
-    cfg = ServerConfig.from_env(dsn_override=args.dsn)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        cfg = ServerConfig.from_env(dsn_override=args.dsn)
+    except ValueError as exc:  # missing DSN or a malformed PG_DIAG_* value: a usage error
+        parser.error(str(exc))  # stderr and exit 2; stdout stays the stdio protocol channel
 
     if args.profile is not None:
         cfg = replace(cfg, ablation_profile=args.profile)  # type: ignore[arg-type]

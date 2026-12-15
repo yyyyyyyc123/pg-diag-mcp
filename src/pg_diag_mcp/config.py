@@ -9,6 +9,11 @@ from typing import Literal
 AblationProfile = Literal["A", "B", "C", "D", "E"]
 DetailLevel = Literal["summary", "full"]
 MIN_TIMEOUT_MS = 100
+MISSING_DSN_MESSAGE = (
+    "no database to connect to: pass --dsn or set PG_DIAG_DSN, e.g. "
+    "postgresql://READONLY_USER:PASSWORD@HOST:5432/DBNAME (with the bundled Docker database: "
+    "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/postgres)"
+)
 
 
 def _parse_bool(val: str | None, default: bool = False) -> bool:
@@ -63,10 +68,11 @@ class ServerConfig:
 
     @classmethod
     def from_env(cls, dsn_override: str | None = None) -> ServerConfig:
-        dsn = dsn_override or os.environ.get(
-            "PG_DIAG_DSN",
-            "postgresql://mcp_readonly:mcp_readonly_pass@127.0.0.1:54329/bench_template",
-        )
+        # No built-in default: the benchmark's bench_template refuses connections, and guessing
+        # any other database would only turn a missing setting into a 30 s connection timeout.
+        dsn = (dsn_override or os.environ.get("PG_DIAG_DSN") or "").strip()
+        if not dsn:
+            raise ValueError(MISSING_DSN_MESSAGE)
         raw_profile = os.environ.get("PG_DIAG_ABLATION_PROFILE", "A").strip().upper()
         if raw_profile not in {"A", "B", "C", "D", "E"}:
             raise ValueError(

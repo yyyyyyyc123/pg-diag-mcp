@@ -17,21 +17,28 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every version pyproject.toml declares (requires-python >= 3.11, classifiers 3.11-3.13).
+        python-version: ["3.11", "3.12", "3.13"]
+    name: test (Python ${{ matrix.python-version }})
     steps:
       - uses: actions/checkout@v7
 
       # setup-uv publishes no major tags since v8 (immutable releases): pin the full version.
       - uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       # Node runs the page-logic tests in tests/test_web_hardening.py (skipped without it).
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
 
+      # --locked fails if uv.lock no longer matches pyproject.toml (--frozen would not notice).
       - name: Install
-        run: uv sync --frozen --all-extras
+        run: uv sync --locked --all-extras
 
       - name: Ruff
         run: uv run ruff check .

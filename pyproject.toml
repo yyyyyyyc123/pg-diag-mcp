@@ -28,12 +28,17 @@ dependencies = [
   "psycopg[binary,pool]>=3.3.0,<4",
   "sqlglot>=30.37.0,<31",
   "pydantic>=2.14.0,<3",
+  # The web console (pg-diag-ui) imports these directly; mcp also depends on them today, but
+  # that is its implementation detail, not a promise.
+  "starlette>=1.0,<2",
+  "sse-starlette>=3.0.0,<4",
+  "uvicorn>=0.31.1,<1; sys_platform != 'emscripten'",
 ]
 
 [project.optional-dependencies]
 bench = [
+  # scripts/make_charts.py draws the SVG charts with the standard library only.
   "litellm>=1.55.0,<2",
-  "matplotlib>=3.9.0,<4",
 ]
 web = [
   # live diagnosis in the web console (python -m pg_diag_mcp.web); replay needs nothing extra
