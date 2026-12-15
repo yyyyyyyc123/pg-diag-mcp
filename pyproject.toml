@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pg-diag-mcp"
-version = "0.1.3"
+version = "0.1.4"
 description = "Agent-ergonomic PostgreSQL slow-query diagnostic MCP server & tool-design ablation benchmark"
 readme = "README.md"
 license = { file = "LICENSE" }
