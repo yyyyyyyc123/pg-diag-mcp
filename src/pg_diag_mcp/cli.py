@@ -60,17 +60,18 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # A missing DSN or an invalid value, from PG_DIAG_* or from a flag (replace() re-validates),
+    # is a usage error: message on stderr, exit 2; stdout stays the stdio protocol channel.
     try:
         cfg = ServerConfig.from_env(dsn_override=args.dsn)
-    except ValueError as exc:  # missing DSN or a malformed PG_DIAG_* value: a usage error
-        parser.error(str(exc))  # stderr and exit 2; stdout stays the stdio protocol channel
-
-    if args.profile is not None:
-        cfg = replace(cfg, ablation_profile=args.profile)  # type: ignore[arg-type]
-    if args.statement_timeout_ms is not None:
-        cfg = replace(cfg, statement_timeout_ms=args.statement_timeout_ms)
-    if args.allow_write_analyze:
-        cfg = replace(cfg, allow_write_analyze=True)
+        if args.profile is not None:
+            cfg = replace(cfg, ablation_profile=args.profile)  # type: ignore[arg-type]
+        if args.statement_timeout_ms is not None:
+            cfg = replace(cfg, statement_timeout_ms=args.statement_timeout_ms)
+        if args.allow_write_analyze:
+            cfg = replace(cfg, allow_write_analyze=True)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     if args.transport != "stdio":
         print(HTTP_TRANSPORT_WARNING, file=sys.stderr, flush=True)

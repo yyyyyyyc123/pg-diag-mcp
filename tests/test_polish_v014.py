@@ -67,6 +67,30 @@ def test_cli_reports_malformed_settings_as_usage_errors(monkeypatch: pytest.Monk
     assert "statement_timeout_ms" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("value", ["5", "0", "-1"])
+def test_cli_reports_an_invalid_timeout_flag_as_a_usage_error(
+        value: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.delenv("PG_DIAG_STATEMENT_TIMEOUT_MS", raising=False)
+    started: list[object] = []
+    monkeypatch.setattr(cli, "create_mcp_server", lambda cfg: started.append(cfg))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--dsn", "postgresql://ro:pw@h/db", "--statement-timeout-ms", value])
+    out = capsys.readouterr()
+    assert exc.value.code == 2 and not started
+    assert f"statement_timeout_ms must be an integer >= 100 ms, got {value}" in out.err
+    assert "Traceback" not in out.err and out.out == ""
+
+
+def test_cli_flags_still_apply_when_valid(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list = []
+    monkeypatch.setattr(cli, "create_mcp_server",
+                        lambda cfg: started.append(cfg) or type("S", (), {"run": lambda s, transport: None})())
+    cli.main(["--dsn", "postgresql://ro:pw@h/db", "--statement-timeout-ms", "250", "--profile", "E",
+              "--allow-write-analyze"])
+    (cfg,) = started
+    assert (cfg.statement_timeout_ms, cfg.ablation_profile, cfg.allow_write_analyze) == (250, "E", True)
+
+
 # ---------------------------------------------------------------- dependencies
 
 
